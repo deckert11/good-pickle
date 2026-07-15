@@ -2389,3 +2389,29 @@ button:not(:disabled):active {
   line-height: 1.5;
   margin-bottom: 12px;
 }
+
+/* ── auth: centre the action buttons ────────────────────────────────────────── */
+/*
+  The auth panel is a single centred column — logo, wordmark, and a full-width
+  Google button all sit on one axis. .btn-primary/.btn-ghost are inline-flex, so
+  they hug their text and land against the left edge, which reads as misaligned
+  against everything above them. fit-content + auto margins centres them while
+  keeping them sized to their label (not stretched full width).
+*/
+.auth-panel > .btn-primary,
+.auth-panel > .btn-ghost {
+  display: flex;
+  width: fit-content;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* The lone "← Back to sign in" on the reset screen. */
+.auth-panel > .btn-link {
+  display: block;
+  width: fit-content;
+  margin: 10px auto 0;
+}
+
+/* Keep the pair of links under Sign in visually balanced around the same axis. */
+.auth-links { justify-content: center; gap: 20px; }
