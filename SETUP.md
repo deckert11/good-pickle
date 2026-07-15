@@ -154,3 +154,93 @@ select public.set_account_plan(
 
 Refresh — Court Availability unlocks. The account icon picks up the change live
 without a reload.
+
+---
+
+# Going to production
+
+`localhost` only works on your machine. To share the app, deploy it and add the
+production origin to Supabase.
+
+**You don't lose localhost.** Supabase's *Redirect URLs* is a list — dev and prod
+coexist. Only *Site URL* is singular.
+
+**Your Google redirect URI does not change.** It stays the Supabase callback
+(`https://<ref>.supabase.co/auth/v1/callback`) forever, because Google redirects
+to Supabase, not to your app. Nothing you set up in Google Cloud is wasted.
+
+## 1. Push to GitHub
+
+```bash
+git remote add origin https://github.com/<you>/good-pickle.git
+git branch -M main
+git push -u origin main
+```
+
+Create the repo empty on GitHub first — no README, no .gitignore, or the push
+will reject as non-fast-forward.
+
+## 2. Connect Vercel
+
+<https://vercel.com/new> → import the repo. Vercel detects Vite on its own:
+
+| Setting | Value |
+|---|---|
+| Framework preset | Vite |
+| Build command | `npm run build` |
+| Output directory | `dist` |
+
+**Before the first deploy, add the environment variables** (Settings →
+Environment Variables). Vite inlines `VITE_*` at *build* time, so a deploy
+without them produces a bundle permanently stuck in demo mode — adding them
+afterwards does nothing until you redeploy.
+
+```
+VITE_SUPABASE_URL       = https://<your-ref>.supabase.co
+VITE_SUPABASE_ANON_KEY  = eyJhbGci...
+```
+
+Set both for Production, Preview, and Development. The anon key is public by
+design — it belongs in the client bundle.
+
+## 3. Point Supabase at production
+
+**Authentication → URL Configuration**:
+
+- **Site URL**: `https://<your-app>.vercel.app`
+- **Redirect URLs** — keep localhost, add production:
+  ```
+  http://localhost:4175
+  http://localhost:4176
+  https://<your-app>.vercel.app
+  https://<your-app>.vercel.app/**
+  ```
+
+Vercel gives every deploy its own preview URL. If you want magic links working
+from preview builds too, add `https://<your-app>-*.vercel.app/**`.
+
+## 4. Publish the Google consent screen ⚠️
+
+While it's in **Testing**, only accounts on your Test users list can sign in —
+everyone else gets `access_blocked`. That's fine for you, useless for sharing.
+
+**Google Auth Platform → Audience → Publish app.**
+
+For plain email/profile scopes this is instant and needs no verification review.
+You are not requesting sensitive scopes, so Google does not review the app.
+
+## 5. Check it
+
+Open the Vercel URL in a private window:
+
+- You should get the sign-in page, not demo mode.
+- Google sign-in should work from a Google account that is *not* a test user
+  (that's what proves step 4).
+- A magic link should return you to the deployed app, not localhost.
+
+| Symptom | Cause |
+|---|---|
+| Deployed app says "Demo mode" | Env vars missing at build time — add them, then **redeploy** |
+| Magic link lands on localhost | Site URL is still localhost (step 3) |
+| `redirect_uri_mismatch` after deploying | Not this. The Google URI never changes — check step 3, not Google |
+| Others get `access_blocked` | Step 4 — consent screen still in Testing |

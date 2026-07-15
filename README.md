@@ -54,7 +54,9 @@ just meet the door before the courts.
 
 See **[SETUP.md](SETUP.md)** — a one-time, ~15-minute checklist: create the
 project, paste `supabase/setup-all.sql`, set `.env`, enable Anonymous sign-ins,
-set redirect URLs, and wire up Google OAuth.
+set redirect URLs, and wire up Google OAuth. It also covers **deploying to
+Vercel**, where the one real trap is that Vite inlines `VITE_*` at build time —
+a deploy without env vars is stuck in demo mode until you redeploy.
 
 Two things there are easy to miss and break the app quietly:
 
