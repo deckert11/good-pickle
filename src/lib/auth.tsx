@@ -17,6 +17,36 @@ import type { Profile, AccountPlan, Gender } from '../types';
 
 export type AuthStatus = 'loading' | 'signed-out' | 'guest' | 'member';
 
+export interface AuthResult {
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Supabase's auth errors are written for developers. Translate the ones a player
+ * will actually hit into something that tells them what to DO.
+ */
+function friendlyAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes('invalid login credentials')) {
+    return "That email and password don't match. Check for typos, or reset your password.";
+  }
+  if (m.includes('email not confirmed')) {
+    return 'Check your email and click the confirmation link first, then sign in.';
+  }
+  if (m.includes('user already registered') || m.includes('already been registered')) {
+    return 'There\'s already an account with that email. Try signing in instead.';
+  }
+  if (m.includes('password should be at least')) {
+    return 'That password is too short — use at least 8 characters.';
+  }
+  if (m.includes('rate limit') || m.includes('too many requests') || m.includes('for security purposes')) {
+    return 'Too many attempts just now. Wait a minute and try again.';
+  }
+  if (m.includes('unable to validate email')) return 'That email address looks invalid.';
+  return message;
+}
+
 interface AuthContextValue {
   status: AuthStatus;
   session: AuthSession | null;
@@ -28,6 +58,15 @@ interface AuthContextValue {
   signInWithEmail: (email: string) => Promise<{ ok: boolean; error?: string }>;
   signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   signInAsGuest: (name?: string) => Promise<{ ok: boolean; error?: string }>;
+  signInWithPassword: (email: string, password: string) => Promise<AuthResult>;
+  signUpWithPassword: (
+    email: string, password: string, name: string,
+  ) => Promise<AuthResult & { needsConfirmation?: boolean }>;
+  sendPasswordReset: (email: string) => Promise<AuthResult>;
+  updatePassword: (password: string) => Promise<AuthResult>;
+  /** True after arriving via a password-reset link; the UI must collect a new one. */
+  recoveryMode: boolean;
+  clearRecoveryMode: () => void;
   signOut: () => Promise<void>;
   updateProfile: (patch: { name?: string; rating?: number; gender?: Gender | null }) => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -70,6 +109,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [ready, setReady] = useState(!isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
+  const [recoveryMode, setRecoveryMode] = useState(false);
 
   const loadProfile = useCallback(async (s: AuthSession | null) => {
     if (!supabase || !s) {
@@ -104,9 +144,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loadProfile(data.session).finally(() => !cancelled && setReady(true));
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, next) => {
       setSession(next);
       loadProfile(next);
+      if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true);
     });
 
     return () => {
@@ -177,6 +218,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { ok: true };
   }, []);
 
+  const signInWithPassword = useCallback(async (email: string, password: string) => {
+    if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+    setError(null);
+    const { error: err } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (err) {
+      const msg = friendlyAuthError(err.message);
+      setError(msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
+  }, []);
+
+  const signUpWithPassword = useCallback(async (email: string, password: string, name: string) => {
+    if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+    setError(null);
+    const { data, error: err } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      // handle_new_user() reads this; without it the display name falls back to
+      // the email prefix, which reads terribly on a session board.
+      options: { data: { name: name.trim() }, emailRedirectTo: window.location.origin },
+    });
+    if (err) {
+      const msg = friendlyAuthError(err.message);
+      setError(msg);
+      return { ok: false, error: msg };
+    }
+    // With email confirmation on, signUp returns a user but no session — they
+    // must click the emailed link first. With autoconfirm on, a session arrives
+    // immediately and they're already in.
+    return { ok: true, needsConfirmation: !data.session };
+  }, []);
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+    setError(null);
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin,
+    });
+    if (err) {
+      const msg = friendlyAuthError(err.message);
+      setError(msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
+  }, []);
+
+  const updatePassword = useCallback(async (password: string) => {
+    if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+    setError(null);
+    const { error: err } = await supabase.auth.updateUser({ password });
+    if (err) {
+      const msg = friendlyAuthError(err.message);
+      setError(msg);
+      return { ok: false, error: msg };
+    }
+    setRecoveryMode(false);
+    return { ok: true };
+  }, []);
+
   const signOut = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
@@ -225,6 +329,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signInWithEmail,
     signInWithGoogle,
     signInAsGuest,
+    signInWithPassword,
+    signUpWithPassword,
+    sendPasswordReset,
+    updatePassword,
+    recoveryMode,
+    clearRecoveryMode: () => setRecoveryMode(false),
     signOut,
     updateProfile,
     refreshProfile,
