@@ -2344,3 +2344,48 @@ button:not(:disabled):active {
   font-size: 0.9rem;
   line-height: 1.55;
 }
+
+/* ── destructive actions ────────────────────────────────────────────────────── */
+
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-red);
+  color: var(--on-accent);
+  border: 1px solid transparent;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.btn-danger:hover { filter: brightness(0.92); }
+.btn-danger.btn-small { padding: 6px 12px; font-size: 0.82rem; }
+
+.menu-confirm {
+  padding: 10px;
+  margin: 4px;
+  border-radius: var(--radius-sm);
+  background: rgba(208, 42, 42, 0.06);
+  border: 1px solid rgba(208, 42, 42, 0.2);
+}
+.menu-confirm-text {
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.menu-confirm-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
+.leave-confirm {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(208, 42, 42, 0.06);
+  border: 1px solid rgba(208, 42, 42, 0.2);
+}
+.leave-confirm p {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}

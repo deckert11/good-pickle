@@ -15,6 +15,7 @@ export default function AccountView({ onBack, onSignIn }: { onBack: () => void; 
   const [rating, setRating] = useState(String(profile?.rating ?? 3.5));
   const [gender, setGender] = useState<Gender | ''>(profile?.gender ?? '');
   const [saved, setSaved] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   async function handleSave() {
     await updateProfile({
@@ -119,12 +120,34 @@ export default function AccountView({ onBack, onSignIn }: { onBack: () => void; 
 
           {profile?.email && <p className="auth-hint">Signed in as {profile.email}</p>}
 
+          {leaving && (
+            <div className="leave-confirm">
+              <p>
+                Leave this guest session? A guest account has no email or password, so
+                there's no way back into it — anything tied to it stays behind.
+              </p>
+              <div className="organizer-actions">
+                <button className="btn-ghost btn-small" onClick={() => setLeaving(false)}>
+                  Cancel
+                </button>
+                <button className="btn-danger btn-small" onClick={signOut}>
+                  Leave guest session
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="organizer-actions">
             <button className="btn-primary" onClick={handleSave}>
               {saved ? '✓ Saved' : 'Save profile'}
             </button>
             {status === 'guest' ? (
-              <button className="btn-ghost" onClick={onSignIn}>Sign in to keep history</button>
+              <>
+                <button className="btn-ghost" onClick={onSignIn}>Sign in to keep history</button>
+                <button className="btn-danger" onClick={() => setLeaving(true)}>
+                  Leave guest session
+                </button>
+              </>
             ) : (
               <button className="btn-ghost" onClick={signOut}>Sign out</button>
             )}

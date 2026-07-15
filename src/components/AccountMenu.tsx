@@ -19,16 +19,23 @@ export default function AccountMenu({
 }) {
   const { status, profile, signOut } = useAuth();
   const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   // A menu you can't dismiss by clicking away or pressing Escape is a trap.
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setConfirming(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setConfirming(false);
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -55,7 +62,7 @@ export default function AccountMenu({
     <div className="account-menu-wrap" ref={wrapRef}>
       <button
         className={`avatar-btn${open || active ? ' active' : ''}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => { setOpen((o) => !o); setConfirming(false); }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Your account"
@@ -108,12 +115,46 @@ export default function AccountMenu({
             >
               ⚙︎ Account settings
             </button>
+
             {isDemoMode ? null : isGuest ? (
-              <button className="menu-item" role="menuitem"
-                      onClick={() => { setOpen(false); onSignIn(); }}>
-                ↪ Sign in to keep history
-              </button>
+              <>
+                <button className="menu-item" role="menuitem"
+                        onClick={() => { setOpen(false); onSignIn(); }}>
+                  ↪ Sign in to keep history
+                </button>
+                {/*
+                  Guests used to have no way out of their own session at all.
+                  It needs a confirm step that signing out as a member does not:
+                  a guest account is anonymous, so there is no password or email
+                  to get back in with. Leaving it abandons it for good.
+                */}
+                {confirming ? (
+                  <div className="menu-confirm">
+                    <p className="menu-confirm-text">
+                      Leave this guest session? You can't get back into it — there's
+                      no email or password on it.
+                    </p>
+                    <div className="menu-confirm-actions">
+                      <button className="btn-ghost btn-small" onClick={() => setConfirming(false)}>
+                        Cancel
+                      </button>
+                      <button
+                        className="btn-danger btn-small"
+                        onClick={() => { setOpen(false); setConfirming(false); void signOut(); }}
+                      >
+                        Leave
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button className="menu-item danger" role="menuitem"
+                          onClick={() => setConfirming(true)}>
+                    ⏻ Leave guest session
+                  </button>
+                )}
+              </>
             ) : (
+              // A member can always sign back in, so no confirmation needed.
               <button className="menu-item danger" role="menuitem"
                       onClick={() => { setOpen(false); void signOut(); }}>
                 ⏻ Sign out
