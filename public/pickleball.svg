@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <clipPath id="ball">
+      <circle cx="50" cy="50" r="44"/>
+    </clipPath>
+    <radialGradient id="shine" cx="38%" cy="32%" r="60%">
+      <stop offset="0%" stop-color="#F5E56B"/>
+      <stop offset="100%" stop-color="#C8A800"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Ball body -->
+  <circle cx="50" cy="50" r="44" fill="url(#shine)" stroke="#A88C00" stroke-width="1.5"/>
+
+  <!-- Holes -->
+  <g fill="#9A7A00" opacity="0.75" clip-path="url(#ball)">
+    <!-- row 1 -->
+    <circle cx="50" cy="18" r="5"/>
+    <!-- row 2 -->
+    <circle cx="30" cy="30" r="5"/>
+    <circle cx="50" cy="30" r="5"/>
+    <circle cx="70" cy="30" r="5"/>
+    <!-- row 3 -->
+    <circle cx="20" cy="44" r="5"/>
+    <circle cx="38" cy="44" r="5"/>
+    <circle cx="56" cy="44" r="5"/>
+    <circle cx="74" cy="44" r="5"/>
+    <!-- row 4 -->
+    <circle cx="28" cy="58" r="5"/>
+    <circle cx="46" cy="58" r="5"/>
+    <circle cx="64" cy="58" r="5"/>
+    <circle cx="78" cy="58" r="5"/>
+    <!-- row 5 -->
+    <circle cx="34" cy="72" r="5"/>
+    <circle cx="52" cy="72" r="5"/>
+    <circle cx="70" cy="72" r="5"/>
+    <!-- row 6 -->
+    <circle cx="44" cy="84" r="5"/>
+    <circle cx="62" cy="84" r="5"/>
+  </g>
+
+  <!-- Subtle highlight -->
+  <ellipse cx="37" cy="29" rx="9" ry="5.5" fill="rgba(255,255,255,0.28)" transform="rotate(-25 37 29)"/>
+</svg>
