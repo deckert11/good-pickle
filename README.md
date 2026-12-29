@@ -2,14 +2,22 @@
 
 Real-time pickleball session & queue manager. React + Vite + Supabase.
 
+> **Live court availability is hidden for now.** `LIVE_AVAILABILITY` in
+> `src/lib/features.ts` turns the whole feature back on. While it's off, the
+> Courts page lists parks and clubs without live status. The server rules below
+> are unchanged.
+
 ## Where the free/paid line runs
 
 This is the most important thing to understand before changing anything.
 
-| | Free (`basic`) | Plus / Pro |
+| | Player (`basic`, free) | Host (`plus`) / Pro (`pro`) |
 |---|---|---|
 | **What exists** — parks, session titles, play style, organizer, groups | ✅ | ✅ |
-| Creating & running sessions, queues, all six play styles, MLP scoring | ✅ | ✅ |
+| Joining sessions and groups | ✅ | ✅ |
+| Setting up open play and DUPR events | ❌ | ✅ |
+| Setting up tournaments, clinics, leagues, demo days | ❌ | Pro only |
+| A public facility listing with a weekly schedule | ❌ | Pro only |
 | **What's happening now** — courts in use, queue depth, free courts, idle timers | ❌ | ✅ |
 | Court Availability screen, park maps | ❌ | ✅ |
 
@@ -73,7 +81,18 @@ after adding one.
 
 ---
 
-## Granting Plus/Pro
+## Plan names and hosting
+
+The database still says `basic` / `plus` / `pro`; people see **Player / Host /
+Pro**. Use `planLabel()` in the UI. `can_host()` in Postgres decides who can set
+up what, and `create_session` enforces it; `canHost()` in `src/types.ts` mirrors
+it for display.
+
+Accounts in `app_admins` can switch their own plan on the Plans page. Everyone
+else can only compare plans there, because without billing a self-serve switch
+would give Pro away.
+
+## Granting Host/Pro
 
 Billing is not wired up. Plans are granted by hand from the SQL editor:
 
@@ -173,6 +192,34 @@ instead of "guest mode" being a dead-end branch.
 **Nothing writes to a table directly.** Every mutation is a security-definer RPC
 that re-checks authorization server-side. The prototype's `isOrganizer()` check
 lived in React, where any player could skip it with devtools.
+
+## Session times
+
+A session has `starts_at` and usually `ends_at` (null means open-ended).
+`session_is_over()` is the single definition of finished: released, or past its
+end with no game in progress. It's computed on read, so lists stay right without a
+scheduled job.
+
+Weekly repeats create separate sessions, one per week, each joined and cancelled
+on its own. Repeats are worked out in the organizer's time zone, so 6 PM stays
+6 PM when the clocks change.
+
+## Event types
+
+`event_type` is what a player is looking for (open play, DUPR event, tournament,
+skills clinic, league, demo day) and drives the buttons on the home page.
+`play_style` is how games rotate once they're there. They're independent: a
+tournament can run as a round robin. The labels live in `EVENT_TYPES` in
+`src/types.ts`; adding one also needs a migration to extend the enum.
+
+An event type is only a label so far. A "DUPR Event" doesn't report to DUPR, and
+a tournament has no bracket.
+
+## My courts
+
+Players pick their parks on the account page (`profiles.my_courts`), and the home
+page's **My courts** button filters to them. "Near me" means those picks; the app
+doesn't use the device's location.
 
 ## Groups and visibility
 

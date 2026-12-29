@@ -149,7 +149,7 @@ export default function GroupsView({
                 <div className="group-row-stats">
                   <span className="avail-stat">{g.memberCount} member{g.memberCount === 1 ? '' : 's'}</span>
                   {g.sessionCount > 0 && (
-                    <span className="avail-stat">{g.sessionCount} live session{g.sessionCount === 1 ? '' : 's'}</span>
+                    <span className="avail-stat">{g.sessionCount} session{g.sessionCount === 1 ? '' : 's'}</span>
                   )}
                 </div>
                 <span className="active-session-arrow">→</span>

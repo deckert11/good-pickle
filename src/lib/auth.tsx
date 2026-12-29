@@ -70,9 +70,15 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
   updateProfile: (patch: { name?: string; rating?: number; gender?: Gender | null }) => Promise<void>;
   refreshProfile: () => Promise<void>;
+  myCourts: string[];
+  setMyCourts: (courts: string[]) => Promise<AuthResult>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+// '*' rather than a list: naming a column the database doesn't have yet fails the
+// whole read, and a missing profile makes a signed-in member look like a guest.
+const PROFILE_COLUMNS = '*';
 
 interface ProfileRow {
   id: string;
@@ -81,6 +87,8 @@ interface ProfileRow {
   gender: Gender | null;
   plan: AccountPlan;
   is_guest: boolean;
+  /** Absent until the my_courts migration has run. */
+  my_courts?: string[];
 }
 
 function toProfile(row: ProfileRow, email?: string, avatarUrl?: string): Profile {
@@ -92,6 +100,7 @@ function toProfile(row: ProfileRow, email?: string, avatarUrl?: string): Profile
     gender: row.gender ?? undefined,
     plan: row.plan,
     isGuest: row.is_guest,
+    myCourts: row.my_courts ?? [],
     email,
     avatarUrl,
   };
@@ -110,6 +119,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(!isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
   const [recoveryMode, setRecoveryMode] = useState(false);
+  // Demo mode has no profile to save to, so the picks live here until a refresh.
+  const [demoCourts, setDemoCourts] = useState<string[]>([]);
 
   const loadProfile = useCallback(async (s: AuthSession | null) => {
     if (!supabase || !s) {
@@ -118,7 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     const { data, error: err } = await supabase
       .from('profiles')
-      .select('id, name, rating, gender, plan, is_guest')
+      .select(PROFILE_COLUMNS)
       .eq('id', s.user.id)
       .maybeSingle();
 
@@ -296,7 +307,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .from('profiles')
         .update(patch)
         .eq('id', session.user.id)
-        .select('id, name, rating, gender, plan, is_guest')
+        .select(PROFILE_COLUMNS)
         .single();
       if (err) {
         setError(err.message);
@@ -308,6 +319,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [session],
   );
+
+  const setMyCourts = useCallback(async (courts: string[]): Promise<AuthResult> => {
+    if (!supabase) {
+      setDemoCourts(courts);
+      return { ok: true };
+    }
+    if (!session) return { ok: false, error: 'Sign in to save your courts.' };
+    const { data, error: err } = await supabase
+      .from('profiles')
+      .update({ my_courts: courts })
+      .eq('id', session.user.id)
+      .select(PROFILE_COLUMNS)
+      .single();
+    if (err) return { ok: false, error: 'Could not save your courts. Please try again.' };
+    setProfile(
+      toProfile(data as ProfileRow, session.user.email ?? undefined, avatarOf(session.user)),
+    );
+    return { ok: true };
+  }, [session]);
 
   const refreshProfile = useCallback(() => loadProfile(session), [loadProfile, session]);
 
@@ -338,6 +368,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signOut,
     updateProfile,
     refreshProfile,
+    myCourts: isSupabaseConfigured ? (profile?.myCourts ?? []) : demoCourts,
+    setMyCourts,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

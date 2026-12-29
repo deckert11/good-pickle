@@ -1,7 +1,6 @@
-import { useMyGroups } from '../hooks/useStore';
-import { isDemoMode, getDemoPlan } from '../data/api';
-import { useAuth } from '../lib/auth';
+import { useMyGroups, usePlan } from '../hooks/useStore';
 import { isPaidPlan } from '../types';
+import { LIVE_AVAILABILITY } from '../lib/features';
 import AccountMenu from './AccountMenu';
 
 /**
@@ -18,18 +17,17 @@ export interface AppHeaderProps {
   onViewCourts: () => void;
   onViewGroups: () => void;
   onViewAccount: () => void;
+  onViewPlans: () => void;
   onSignIn: () => void;
   /** Highlights the current section. */
   active?: 'home' | 'courts' | 'groups' | 'account';
 }
 
 export default function AppHeader({
-  onHome, onViewCourts, onViewGroups, onViewAccount, onSignIn, active,
+  onHome, onViewCourts, onViewGroups, onViewAccount, onViewPlans, onSignIn, active,
 }: AppHeaderProps) {
   const { groups } = useMyGroups();
-  const { profile } = useAuth();
-  const plan = isDemoMode ? getDemoPlan() : (profile?.plan ?? 'basic');
-  const paid = isPaidPlan(plan);
+  const paid = isPaidPlan(usePlan());
 
   return (
     <header className="app-header">
@@ -46,7 +44,7 @@ export default function AppHeader({
           >
             <span className="nav-icon">🏟</span>
             <span className="nav-label">Courts</span>
-            {!paid && <span className="plan-badge plan-badge-pro badge-inline">PLUS</span>}
+            {LIVE_AVAILABILITY && !paid && <span className="plan-badge plan-badge-pro badge-inline">HOST</span>}
           </button>
 
           <button
@@ -61,6 +59,7 @@ export default function AppHeader({
 
         <AccountMenu
           onViewAccount={onViewAccount}
+          onViewPlans={onViewPlans}
           onSignIn={onSignIn}
           active={active === 'account'}
         />

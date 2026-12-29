@@ -1,21 +1,25 @@
 import { useState } from 'react';
 import { seedDemo, seedDemoLadder, seedDemoRoundRobin, seedDemoKingOfCourt, seedDemoMixedRandom, seedDemoTeamPlay } from '../mock/store';
-import { HOME_COURTS, PLAY_STYLE_LABELS } from '../types';
-import type { PlayStyle, Gender, SessionVisibility } from '../types';
-import { useCurrentSessions, useMyGroups } from '../hooks/useStore';
+import { canHost, EVENT_TYPES, HOME_COURTS, PLAY_STYLE_LABELS, planLabel, planToHost } from '../types';
+import type { EventType, PlayStyle, Gender, SessionVisibility } from '../types';
+import { useCurrentSessions, useMyGroups, usePlan } from '../hooks/useStore';
 import { api, isDemoMode } from '../data/api';
+import { dayLabel, timeRange } from '../lib/time';
 
 interface HomeViewProps {
   onEnterSession: (sessionId: string) => void;
   onBack?: () => void;
+  onViewPlans: () => void;
   initialTab?: 'join' | 'create';
+  initialEventType?: EventType;
 }
 
 export default function HomeView({
-  onEnterSession, onBack, initialTab = 'join',
+  onEnterSession, onBack, onViewPlans, initialTab = 'join', initialEventType = 'open_play',
 }: HomeViewProps) {
   const currentSessions = useCurrentSessions();
   const { groups } = useMyGroups();
+  const plan = usePlan();
   const [tab, setTab] = useState<'join' | 'create'>(initialTab);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -29,6 +33,15 @@ export default function HomeView({
   const [createDesc, setCreateDesc] = useState('');
   const [createCourts, setCreateCourts] = useState('2');
   const [createLocation, setCreateLocation] = useState<string>(HOME_COURTS[0]);
+  const [createEventType, setCreateEventType] = useState<EventType>(initialEventType);
+  // Open play often starts on the spot; everything else is planned ahead.
+  const [createWhen, setCreateWhen] = useState<'now' | 'later'>(
+    initialEventType === 'open_play' ? 'now' : 'later',
+  );
+  const [createDate, setCreateDate] = useState('');
+  const [createTime, setCreateTime] = useState('18:00');
+  const [createMinutes, setCreateMinutes] = useState('120');
+  const [createWeeks, setCreateWeeks] = useState('1');
   const [createPlayStyle, setCreatePlayStyle] = useState<PlayStyle>('open_play');
   const [createName, setCreateName] = useState('');
   const [createRating, setCreateRating] = useState('3.5');
@@ -64,6 +77,14 @@ export default function HomeView({
     if (createVisibility === 'group' && !createGroup) {
       return setError('Pick a group for a group-only session.');
     }
+    // No zone suffix, so this reads as the organizer's local time.
+    const startsAt = createWhen === 'later'
+      ? new Date(`${createDate}T${createTime}`).getTime()
+      : undefined;
+    if (startsAt !== undefined) {
+      if (Number.isNaN(startsAt)) return setError('Pick a date and start time.');
+      if (startsAt < Date.now()) return setError('That start time has already passed.');
+    }
     setBusy(true);
     try {
       const result = await api.createSession({
@@ -72,6 +93,10 @@ export default function HomeView({
         courtCount: parseInt(createCourts) || 2,
         location: createLocation,
         playStyle: createPlayStyle,
+        eventType: createEventType,
+        startsAt,
+        durationMinutes: parseInt(createMinutes),
+        repeatWeeks: createWhen === 'later' ? parseInt(createWeeks) : 1,
         organizerName: createName.trim(),
         organizerRating: parseFloat(createRating) || 3.5,
         organizerGender: createGender || undefined,
@@ -114,9 +139,13 @@ export default function HomeView({
               <span className="active-session-dot" />
               <span className="active-session-info">
                 <span className="active-session-title">{s.title}</span>
-                <span className="active-session-meta">{s.location} · {PLAY_STYLE_LABELS[s.playStyle]}</span>
+                <span className="active-session-meta">
+                  {s.location} · {s.startsAt > Date.now()
+                    ? `${dayLabel(s.startsAt)}, ${timeRange(s.startsAt)}`
+                    : PLAY_STYLE_LABELS[s.playStyle]}
+                </span>
               </span>
-              <span className="active-session-arrow">↩ Rejoin</span>
+              <span className="active-session-arrow">{s.startsAt > Date.now() ? 'Open →' : '↩ Rejoin'}</span>
             </button>
           ))}
         </div>
@@ -178,7 +207,18 @@ export default function HomeView({
         </section>
       )}
 
-      {tab === 'create' && (
+      {tab === 'create' && plan === 'basic' && (
+        <section className="panel">
+          <h2>Set up your own sessions</h2>
+          <p className="my-courts-hint">
+            Host lets you set up open play and DUPR events. Pro adds tournaments, skills
+            clinics, leagues and demo days. Joining is always free.
+          </p>
+          <button className="btn-primary" onClick={onViewPlans}>See plans</button>
+        </section>
+      )}
+
+      {tab === 'create' && plan !== 'basic' && (
         <section className="panel">
           <h2>Create a Session</h2>
           <label>
@@ -204,6 +244,82 @@ export default function HomeView({
               <input type="number" value={createCourts} onChange={(e) => setCreateCourts(e.target.value)} min="1" max="10" />
             </label>
           </div>
+
+          <label>
+            Type of event
+            <select
+              value={createEventType}
+              onChange={(e) => setCreateEventType(e.target.value as EventType)}
+              className="rating-select"
+            >
+              {EVENT_TYPES.map((t) => (
+                <option key={t.type} value={t.type}>
+                  {t.label}{canHost(plan, t.type) ? '' : ` (${planLabel(planToHost(t.type))} plan)`}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="play-style-hint">
+            {canHost(plan, createEventType) ? (
+              EVENT_TYPES.find((t) => t.type === createEventType)?.hint
+            ) : (
+              <>
+                This type of event needs the {planLabel(planToHost(createEventType))} plan.{' '}
+                <button className="btn-link" onClick={onViewPlans}>See plans</button>
+              </>
+            )}
+          </div>
+
+          <div className="form-row">
+            <label>
+              When
+              <select
+                value={createWhen}
+                onChange={(e) => setCreateWhen(e.target.value as 'now' | 'later')}
+                className="rating-select"
+              >
+                <option value="now">Right now</option>
+                <option value="later">Pick a date and time</option>
+              </select>
+            </label>
+            <label>
+              How long
+              <select value={createMinutes} onChange={(e) => setCreateMinutes(e.target.value)} className="rating-select">
+                {DURATIONS.map((d) => <option key={d.minutes} value={d.minutes}>{d.label}</option>)}
+              </select>
+            </label>
+          </div>
+
+          {createWhen === 'later' && (
+            <>
+              <div className="form-row">
+                <label>
+                  Date
+                  <input type="date" value={createDate} min={todayInput()}
+                         onChange={(e) => setCreateDate(e.target.value)} />
+                </label>
+                <label>
+                  Start time
+                  <input type="time" value={createTime} onChange={(e) => setCreateTime(e.target.value)} />
+                </label>
+              </div>
+              <label>
+                Repeat
+                <select value={createWeeks} onChange={(e) => setCreateWeeks(e.target.value)} className="rating-select">
+                  <option value="1">Just once</option>
+                  {[2, 3, 4, 6, 8, 10, 12].map((n) => (
+                    <option key={n} value={n}>Every week for {n} weeks</option>
+                  ))}
+                </select>
+              </label>
+              {createWeeks !== '1' && (
+                <div className="play-style-hint">
+                  Creates {createWeeks} separate sessions. Players join each week they can make.
+                </div>
+              )}
+            </>
+          )}
 
           <label>
             Style of play
@@ -282,7 +398,8 @@ export default function HomeView({
           </div>
 
           {error && <p className="form-error">{error}</p>}
-          <button className="btn-primary" onClick={handleCreate} disabled={busy}>
+          <button className="btn-primary" onClick={handleCreate}
+                  disabled={busy || !canHost(plan, createEventType)}>
             {busy ? 'Creating…' : 'Create Session'}
           </button>
         </section>
@@ -312,6 +429,23 @@ export default function HomeView({
       )}
     </div>
   );
+}
+
+const DURATIONS = [
+  { minutes: 60, label: '1 hour' },
+  { minutes: 90, label: '1½ hours' },
+  { minutes: 120, label: '2 hours' },
+  { minutes: 180, label: '3 hours' },
+  { minutes: 240, label: '4 hours' },
+  { minutes: 360, label: '6 hours' },
+  { minutes: 480, label: '8 hours' },
+];
+
+/** Today as a date input value, in local time (toISOString would be UTC). */
+function todayInput(): string {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+    .map((n) => String(n).padStart(2, '0')).join('-');
 }
 
 const SKILL_RATINGS = [

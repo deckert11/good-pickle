@@ -1,8 +1,9 @@
 import { useEffect, useState, useReducer, useCallback } from 'react';
-import { api } from '../data/api';
+import { api, isDemoMode, getDemoPlan } from '../data/api';
+import { useAuth } from '../lib/auth';
 import type {
   SessionBoard, MlpState, Profile, SessionPlayer, Session, CourtAvailability,
-  SessionDirectory, GroupSummary, GroupDetail,
+  SessionDirectory, GroupSummary, GroupDetail, AccountPlan, Facility,
 } from '../types';
 
 /**
@@ -113,6 +114,23 @@ export function useSessionDirectory(): { directory: SessionDirectory | null; loa
     [],
   );
   return { directory: data, loading };
+}
+
+/** The current plan, from the profile or (in demo mode) the preview switch. */
+export function usePlan(): AccountPlan {
+  const { plan } = useAuth();
+  const [, bump] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => (isDemoMode ? api.subscribeToAvailability(bump) : undefined), []);
+  return isDemoMode ? getDemoPlan() : plan;
+}
+
+export function useFacilities(): { facilities: Facility[]; loading: boolean } {
+  const { data, loading } = useLiveQuery<Facility[]>(
+    () => api.getFacilities(),
+    (cb) => api.subscribeToAvailability(cb),
+    [],
+  );
+  return { facilities: data ?? [], loading };
 }
 
 export function useMyGroups(): { groups: GroupSummary[]; loading: boolean } {

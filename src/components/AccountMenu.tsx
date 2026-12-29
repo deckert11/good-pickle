@@ -1,23 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../lib/auth';
-import { isDemoMode, getDemoPlan } from '../data/api';
-import { isPaidPlan, initialsOf } from '../types';
+import { isDemoMode } from '../data/api';
+import { usePlan } from '../hooks/useStore';
+import { isPaidPlan, initialsOf, planLabel } from '../types';
 
 /**
  * The account icon in the top right, and the panel it opens.
  *
  * Shows who you actually are: your photo or initials, name, email, skill rating,
- * and plan. Nothing here is editable — this is identity at a glance, with a link
- * through to the account screen for changes.
+ * and plan. Nothing is edited here: the plan row opens the plans screen, and the
+ * rest is changed on the account screen.
  */
 export default function AccountMenu({
-  onViewAccount, onSignIn, active,
+  onViewAccount, onViewPlans, onSignIn, active,
 }: {
   onViewAccount: () => void;
+  onViewPlans: () => void;
   onSignIn: () => void;
   active?: boolean;
 }) {
   const { status, profile, signOut } = useAuth();
+  const plan = usePlan();
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -49,7 +52,6 @@ export default function AccountMenu({
     return <button className="btn-primary btn-small" onClick={onSignIn}>Sign in</button>;
   }
 
-  const plan = isDemoMode ? getDemoPlan() : (profile?.plan ?? 'basic');
   const paid = isPaidPlan(plan);
   const name = isDemoMode ? 'Demo mode' : (profile?.name ?? 'Player');
   const isGuest = status === 'guest';
@@ -69,7 +71,7 @@ export default function AccountMenu({
         title={name}
       >
         <Avatar profile={profile} demo={isDemoMode} />
-        {paid && <span className="avatar-plan-dot" title={plan.toUpperCase()} />}
+        {paid && <span className="avatar-plan-dot" title={planLabel(plan)} />}
       </button>
 
       {open && (
@@ -83,22 +85,24 @@ export default function AccountMenu({
           </div>
 
           <div className="account-menu-facts">
-            <div className="fact">
+            <button
+              className="fact fact-btn"
+              role="menuitem"
+              onClick={() => { setOpen(false); onViewPlans(); }}
+            >
               <span className="fact-label">Plan</span>
-              <span className={`plan-badge ${paid ? 'plan-badge-pro' : 'plan-badge-basic'}`}>
-                {plan.toUpperCase()}
+              <span>
+                <span className={`plan-badge ${paid ? 'plan-badge-pro' : 'plan-badge-basic'}`}>
+                  {planLabel(plan).toUpperCase()}
+                </span>
+                {' '}›
               </span>
-            </div>
+            </button>
             {!isDemoMode && profile && (
               <div className="fact">
                 <span className="fact-label">Skill rating</span>
                 <span className="fact-value">{profile.rating.toFixed(1)}</span>
               </div>
-            )}
-            {!paid && (
-              <p className="account-menu-note">
-                Court Availability needs Plus. Everything else is free.
-              </p>
             )}
             {isGuest && !isDemoMode && (
               <p className="account-menu-note">

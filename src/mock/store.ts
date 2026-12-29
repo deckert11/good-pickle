@@ -2,7 +2,7 @@
 // refresh, with no server and no enforceable permissions. It is kept so the app
 // runs before a Supabase project exists. The real implementation is the RPC path
 // in src/data/api.ts — see supabase/migrations/.
-import type { Session, SessionPlayer, Game, Profile, SessionBoard, CourtView, Team, PlayStyle, Gender, MlpState, MlpGame, MlpScoringMode, LocationSessionStatus, GroupRole, GroupSummary, GroupDetail, InvitePreview, SessionVisibility } from '../types';
+import type { Session, SessionPlayer, Game, Profile, SessionBoard, CourtView, Team, PlayStyle, EventType, Gender, MlpState, MlpGame, MlpScoringMode, LocationSessionStatus, GroupRole, GroupSummary, GroupDetail, InvitePreview, SessionVisibility } from '../types';
 
 export { AUTO_RELEASE_MS } from '../types';
 export type { LocationSessionStatus } from '../types';
@@ -108,6 +108,14 @@ export function isOrganizer(sessionId: string): boolean {
   return !!session && state.currentUserId === session.organizerId;
 }
 
+/** Mirrors session_is_over() in Postgres. */
+function isOver(s: Session): boolean {
+  if (s.releasedAt) return true;
+  return !!s.endsAt && s.endsAt < Date.now() && !Object.values(state.games).some(
+    (g) => g.sessionId === s.id && g.status === 'active',
+  );
+}
+
 export function getCurrentSessions(): Session[] {
   if (!state.currentUserId) return [];
   const sessionIds = new Set(
@@ -115,7 +123,10 @@ export function getCurrentSessions(): Session[] {
       .filter((p) => p.profileId === state.currentUserId)
       .map((p) => p.sessionId),
   );
-  return [...sessionIds].map((id) => state.sessions[id]).filter(Boolean);
+  return [...sessionIds]
+    .map((id) => state.sessions[id])
+    .filter((s) => s && !isOver(s))
+    .sort((a, b) => a.startsAt - b.startsAt);
 }
 
 export function getCurrentPlayerInSession(sessionId: string): SessionPlayer | null {
@@ -163,7 +174,7 @@ export function getSessionBoard(sessionId: string): SessionBoard | null {
 export function getLocationAvailability(): DemoLocationStatus[] {
   return ['Sherillbrook', 'Paris Town Park', 'Chancellor Park'].map((location) => {
     const sessions = Object.values(state.sessions)
-      .filter((s) => s.location === location)
+      .filter((s) => s.location === location && s.startsAt <= Date.now())
       .map((s): LocationSessionStatus => {
         const players = Object.values(state.players).filter((p) => p.sessionId === s.id);
         const activeCourts = Object.values(state.games).filter(
@@ -173,7 +184,7 @@ export function getLocationAvailability(): DemoLocationStatus[] {
           .filter((g) => g.sessionId === s.id && g.status === 'finished')
           .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0];
         const lastActivityAt = lastGame?.endedAt ?? s.createdAt;
-        const isReleased = !!s.releasedAt;
+        const isReleased = isOver(s);
         // Released sessions only count courts that have an active game
         const effectiveCourtCount = isReleased ? activeCourts : s.courtCount;
         return {
@@ -212,8 +223,12 @@ export function createSession(params: {
   organizerName: string;
   organizerRating: number;
   organizerGender?: Gender;
+  eventType?: EventType;
   visibility?: SessionVisibility;
   groupId?: string | null;
+  startsAt?: number;
+  durationMinutes?: number;
+  repeatWeeks?: number;
 }): { sessionId: string } {
   const organizerId = state.currentUserId ?? uuid();
   state.profiles[organizerId] = demoProfile(
@@ -224,36 +239,47 @@ export function createSession(params: {
   );
   state.currentUserId = organizerId;
 
-  const sessionId = uuid();
-  state.sessions[sessionId] = {
-    id: sessionId,
-    code: generateCode(),
-    title: params.title,
-    description: params.description,
-    organizerId,
-    courtCount: Math.max(1, params.courtCount),
-    location: params.location,
-    playStyle: params.playStyle,
-    visibility: params.visibility ?? 'public',
-    groupId: params.groupId ?? null,
-    createdAt: Date.now(),
-  };
+  const firstStart = params.startsAt ?? Date.now();
+  const ids = Array.from({ length: params.repeatWeeks ?? 1 }, (_, week) => {
+    const start = new Date(firstStart);
+    start.setDate(start.getDate() + week * 7); // local dates, so DST keeps the hour
+    const startsAt = start.getTime();
 
-  // Organizer auto-joins queue
-  const playerId = uuid();
-  state.players[playerId] = {
-    id: playerId,
-    sessionId,
-    profileId: organizerId,
-    name: params.organizerName,
-    rating: params.organizerRating,
-    gender: params.organizerGender,
-    status: 'queued',
-    queuedAt: Date.now(),
-  };
+    const sessionId = uuid();
+    state.sessions[sessionId] = {
+      id: sessionId,
+      code: generateCode(),
+      title: params.title,
+      description: params.description,
+      organizerId,
+      courtCount: Math.max(1, params.courtCount),
+      location: params.location,
+      playStyle: params.playStyle,
+      eventType: params.eventType ?? 'open_play',
+      visibility: params.visibility ?? 'public',
+      groupId: params.groupId ?? null,
+      createdAt: Date.now(),
+      startsAt,
+      endsAt: params.durationMinutes ? startsAt + params.durationMinutes * 60_000 : null,
+    };
+
+    // Organizer auto-joins queue
+    const playerId = uuid();
+    state.players[playerId] = {
+      id: playerId,
+      sessionId,
+      profileId: organizerId,
+      name: params.organizerName,
+      rating: params.organizerRating,
+      gender: params.organizerGender,
+      status: 'queued',
+      queuedAt: Date.now(),
+    };
+    return sessionId;
+  });
 
   notify();
-  return { sessionId };
+  return { sessionId: ids[0] };
 }
 
 export function joinSession(params: {
@@ -750,14 +776,14 @@ export function removeGroupMember(
 /** Sessions the demo user is allowed to see listed: public, or from their groups. */
 export function getVisibleSessions(): Session[] {
   return Object.values(state.sessions)
-    .filter((s) => !s.releasedAt)
+    .filter((s) => !isOver(s))
     .filter(
       (s) =>
         s.visibility === 'public' ||
         isDemoGroupMember(s.groupId) ||
         s.organizerId === state.currentUserId,
     )
-    .sort((a, b) => b.createdAt - a.createdAt);
+    .sort((a, b) => a.startsAt - b.startsAt);
 }
 
 export function canJoinDemoSession(sessionId: string): boolean {
@@ -771,6 +797,7 @@ export function joinSessionById(
 ): { success: boolean; sessionId?: string; error?: string } {
   const s = state.sessions[sessionId];
   if (!s) return { success: false, error: 'Session not found.' };
+  if (isOver(s)) return { success: false, error: 'That session has already wrapped up.' };
   if (s.visibility === 'group' && !isDemoGroupMember(s.groupId)) {
     return { success: false, error: 'That session is private to its group.' };
   }

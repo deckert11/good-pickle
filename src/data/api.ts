@@ -2,9 +2,11 @@ import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
 import * as demo from '../mock/store';
 import type {
   Profile, Session, SessionBoard, SessionPlayer, MlpState, MlpScoringMode,
-  Gender, PlayStyle, CourtAvailability, AccountPlan, SessionDirectory,
+  Gender, PlayStyle, EventType, CourtAvailability, AccountPlan, SessionDirectory,
   SessionVisibility, GroupSummary, GroupDetail, GroupRole, InvitePreview,
+  Facility, FacilityDetails,
 } from '../types';
+import { canHost, planLabel, planToHost } from '../types';
 
 /**
  * The single seam between the UI and its data.
@@ -73,6 +75,14 @@ export interface DataApi {
   getSessionDirectory(): Promise<SessionDirectory>;
   joinSessionById(sessionId: string): Promise<Result<{ sessionId: string }>>;
 
+  /** Whether this account may switch its own plan. Admins only until billing exists. */
+  canChangePlan(): Promise<boolean>;
+  changePlan(plan: AccountPlan): Promise<Result>;
+
+  getFacilities(): Promise<Facility[]>;
+  saveFacility(facility: FacilityDetails): Promise<Result>;
+  deleteFacility(): Promise<Result>;
+
   getMyGroups(): Promise<GroupSummary[]>;
   getGroup(groupId: string): Promise<GroupDetail | null>;
   createGroup(name: string, description: string): Promise<Result<{ groupId: string }>>;
@@ -89,13 +99,19 @@ export interface DataApi {
   createSession(params: {
     title: string; description: string; courtCount: number; location: string;
     playStyle: PlayStyle; organizerName: string; organizerRating: number; organizerGender?: Gender;
-    visibility?: SessionVisibility; groupId?: string | null;
+    eventType?: EventType; visibility?: SessionVisibility; groupId?: string | null;
+    /** Epoch ms. Omit to start right now. */
+    startsAt?: number; durationMinutes?: number;
+    /** How many weekly sessions to create, counting the first. */
+    repeatWeeks?: number;
   }): Promise<Result<{ sessionId: string }>>;
   joinSession(params: {
     code: string; name: string; rating: number; gender?: Gender;
   }): Promise<Result<{ sessionId: string }>>;
   addPlayerToSession(sessionId: string, name: string, rating: number, gender?: Gender): Promise<Result>;
   removePlayer(playerId: string): Promise<Result>;
+  /** End a running session, or cancel one that hasn't started. Organizer only. */
+  endSession(sessionId: string): Promise<Result>;
   startNextGame(sessionId: string): Promise<Result>;
   endGame(gameId: string, winnerTeam?: 0 | 1): Promise<Result>;
   addCourt(sessionId: string): Promise<Result>;
@@ -163,7 +179,12 @@ const supabaseApi: DataApi = {
   async getSessionBoard(sessionId) {
     const { data, error } = await supabase!.rpc('get_session_board', { p_session: sessionId });
     if (error || !data) return null;
-    return data as SessionBoard;
+    const board = data as SessionBoard;
+    // Same fallback as the directory, for a database without session_times.
+    return {
+      ...board,
+      session: { ...board.session, startsAt: board.session.startsAt ?? board.session.createdAt },
+    };
   },
 
   async getMlpCourts(sessionId) {
@@ -257,7 +278,18 @@ const supabaseApi: DataApi = {
     if (error || !data) {
       return { plan: 'basic' as AccountPlan, canSeeLiveStatus: false, parks: [], sessions: [] };
     }
-    return data as SessionDirectory;
+    const directory = data as SessionDirectory;
+    return {
+      ...directory,
+      // Missing until the event_type and session_times migrations have run.
+      // Everything before them was open play that started when it was created.
+      sessions: directory.sessions.map((s) => ({
+        ...s,
+        eventType: s.eventType ?? 'open_play',
+        startsAt: s.startsAt ?? s.createdAt,
+        endsAt: s.endsAt ?? null,
+      })),
+    };
   },
 
   async joinSessionById(sessionId) {
@@ -265,6 +297,29 @@ const supabaseApi: DataApi = {
     const { data, error } = await supabase!.rpc('join_session_by_id', { p_session: sessionId });
     if (error) return fail(readableError(error, 'Could not join session.'));
     return ok({ sessionId: (data as { sessionId: string }).sessionId });
+  },
+
+  async canChangePlan() {
+    const { data, error } = await supabase!.rpc('can_change_plan');
+    return !error && data === true;
+  },
+  async changePlan(plan) {
+    const { error } = await supabase!.rpc('set_my_plan', { p_plan: plan });
+    return error ? fail(readableError(error, 'Could not change your plan.')) : ok();
+  },
+
+  async getFacilities() {
+    const { data, error } = await supabase!.rpc('get_facilities');
+    if (error || !data) return [];
+    return data as Facility[];
+  },
+  async saveFacility(facility) {
+    const { error } = await supabase!.rpc('save_facility', { p_facility: facility });
+    return error ? fail(readableError(error, 'Could not save your facility.')) : ok();
+  },
+  async deleteFacility() {
+    const { error } = await supabase!.rpc('delete_my_facility');
+    return error ? fail(readableError(error, 'Could not remove your facility.')) : ok();
   },
 
   async getMyGroups() {
@@ -355,6 +410,13 @@ const supabaseApi: DataApi = {
       p_organizer_gender: p.organizerGender ?? null,
       p_visibility: p.visibility ?? 'public',
       p_group: p.groupId ?? null,
+      // Omitted for open play (the server default) so creating a session still
+      // works against a database that hasn't had the event_type migration yet.
+      ...(p.eventType && p.eventType !== 'open_play' ? { p_event_type: p.eventType } : {}),
+      p_starts_at: p.startsAt ? new Date(p.startsAt).toISOString() : null,
+      p_duration_minutes: p.durationMinutes ?? null,
+      p_repeat_weeks: p.repeatWeeks ?? 1,
+      p_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
     });
     if (error) return fail(readableError(error, 'Could not create session.'));
     return ok({ sessionId: (data as { sessionId: string }).sessionId });
@@ -382,6 +444,11 @@ const supabaseApi: DataApi = {
   async removePlayer(playerId) {
     const { error } = await supabase!.rpc('remove_player', { p_player: playerId });
     return error ? fail(readableError(error, 'Could not remove player.')) : ok();
+  },
+
+  async endSession(sessionId) {
+    const { error } = await supabase!.rpc('release_session', { p_session: sessionId });
+    return error ? fail(readableError(error, 'Could not end the session.')) : ok();
   },
 
   async startNextGame(sessionId) {
@@ -486,6 +553,7 @@ const supabaseApi: DataApi = {
  * impossible to mistake this for the real gate, which lives in Postgres.
  */
 let demoPlan: AccountPlan = 'basic';
+let demoFacility: Facility | null = null;
 export function setDemoPlan(plan: AccountPlan) {
   demoPlan = plan;
   demo.notifyDemo();
@@ -568,11 +636,14 @@ const demoApi: DataApi = {
           description: s.description,
           location: s.location,
           playStyle: s.playStyle,
+          eventType: s.eventType ?? 'open_play',
           visibility: s.visibility,
           groupId: s.groupId ?? null,
           groupName: demo.getGroupName(s.groupId),
           organizerName: board?.organizerName ?? 'Unknown',
           createdAt: s.createdAt,
+          startsAt: s.startsAt,
+          endsAt: s.endsAt ?? null,
           isMember: demo.getCurrentPlayerInSession(s.id) !== null,
           isOrganizer: demo.isOrganizer(s.id),
           // Mirror the server: withhold, don't zero.
@@ -585,6 +656,29 @@ const demoApi: DataApi = {
   async joinSessionById(sessionId) {
     const r = demo.joinSessionById(sessionId);
     return r.success ? ok({ sessionId: r.sessionId! }) : fail(r.error ?? 'Could not join.');
+  },
+
+  async canChangePlan() {
+    return true;
+  },
+  async changePlan(plan) {
+    setDemoPlan(plan);
+    return ok();
+  },
+  async getFacilities() {
+    // Same rule as the server: listed only while the owner is on Pro.
+    return demoFacility && demoPlan === 'pro' ? [demoFacility] : [];
+  },
+  async saveFacility(facility) {
+    if (demoPlan !== 'pro') return fail('Listing a facility needs the Pro plan.');
+    demoFacility = { ...facility, facilityId: 'demo', isMine: true };
+    demo.notifyDemo();
+    return ok();
+  },
+  async deleteFacility() {
+    demoFacility = null;
+    demo.notifyDemo();
+    return ok();
   },
 
   async getMyGroups() {
@@ -621,6 +715,10 @@ const demoApi: DataApi = {
   },
 
   async createSession(p) {
+    const type = p.eventType ?? 'open_play';
+    if (!canHost(demoPlan, type)) {
+      return fail(`Setting this up needs the ${planLabel(planToHost(type))} plan.`);
+    }
     return ok(demo.createSession(p));
   },
   async joinSession(p) {
@@ -633,6 +731,10 @@ const demoApi: DataApi = {
   },
   async removePlayer(playerId) {
     demo.removePlayer(playerId);
+    return ok();
+  },
+  async endSession(sessionId) {
+    demo.autoReleaseSession(sessionId);
     return ok();
   },
   async startNextGame(sessionId) {

@@ -1,12 +1,17 @@
 import { useState } from 'react';
-import { useSessionBoard } from '../hooks/useStore';
+import { useAction, useSessionBoard, useTick } from '../hooks/useStore';
+import { api } from '../data/api';
+import { dayLabel, timeRange } from '../lib/time';
 import QueuePanel from './QueuePanel';
 import CourtsPanel from './CourtsPanel';
 import OrganizerPanel from './OrganizerPanel';
 import MlpBoard from './MlpBoard';
 import type { Game } from '../types';
-import { PLAY_STYLE_LABELS } from '../types';
+import { EVENT_TYPES, PLAY_STYLE_LABELS } from '../types';
 import { ratingTier } from './QueuePanel';
+
+/** Court controls open this long before the start, for setting up. */
+const SETUP_MS = 60 * 60 * 1000;
 
 interface SessionBoardProps {
   sessionId: string;
@@ -16,6 +21,9 @@ interface SessionBoardProps {
 export default function SessionBoard({ sessionId, onLeave }: SessionBoardProps) {
   const { board, loading, mlpCourts, amOrganizer, myPlayer } = useSessionBoard(sessionId);
   const [copied, setCopied] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const { error, busy, run } = useAction();
+  useTick(30_000); // opens the courts when it's time
 
   if (loading) {
     return (
@@ -38,6 +46,18 @@ export default function SessionBoard({ sessionId, onLeave }: SessionBoardProps) 
   const activeCourts = courts.filter((c) => c.game !== null).length;
   const isMlp = session.playStyle === 'mlp_team';
 
+  const upcoming = session.startsAt > Date.now();
+  const cancelled = !!session.releasedAt && session.releasedAt < session.startsAt;
+  const showCourts = !cancelled && session.startsAt - Date.now() <= SETUP_MS;
+  const event = EVENT_TYPES.find((t) => t.type === session.eventType && t.type !== 'open_play');
+
+  async function endSession() {
+    if (await run(() => api.endSession(sessionId), 'Could not end the session.')) onLeave();
+  }
+  async function leaveSession() {
+    if (myPlayer && await run(() => api.removePlayer(myPlayer.id), 'Could not leave.')) onLeave();
+  }
+
   function copyCode() {
     navigator.clipboard.writeText(session.code).then(() => {
       setCopied(true);
@@ -59,16 +79,39 @@ export default function SessionBoard({ sessionId, onLeave }: SessionBoardProps) 
             <span className="code-copy">{copied ? '✓' : '⎘'}</span>
           </button>
           <div className="stat-chips">
+            <span className="stat-chip">
+              🕒 {dayLabel(session.startsAt)}, {timeRange(session.startsAt, session.endsAt)}
+            </span>
+            {event && <span className="stat-chip">{event.icon} {event.label}</span>}
             <span className="stat-chip">📍 {session.location}</span>
             <span className="stat-chip">🎮 {PLAY_STYLE_LABELS[session.playStyle]}</span>
             {!isMlp && <span className="stat-chip">{totalPlayers} players</span>}
-            {!isMlp && <span className="stat-chip">{gamesPlayed} games played</span>}
+            {!isMlp && !upcoming && <span className="stat-chip">{gamesPlayed} games played</span>}
             {amOrganizer && <span className="stat-chip organizer-chip">Organizer</span>}
           </div>
         </div>
       </div>
 
-      {isMlp ? (
+      {session.releasedAt ? (
+        <div className="panel">
+          <p>{cancelled ? 'The organizer cancelled this session.' : 'This session has ended.'}</p>
+        </div>
+      ) : upcoming && (
+        <div className="panel">
+          <h2>{amOrganizer ? 'Scheduled' : myPlayer ? "You're in" : 'Coming up'}</h2>
+          <p>
+            {dayLabel(session.startsAt)}, {timeRange(session.startsAt, session.endsAt)} at{' '}
+            {session.location}.
+            {amOrganizer && !showCourts && ' Court controls open an hour before.'}
+          </p>
+        </div>
+      )}
+
+      {!showCourts ? (
+        !cancelled && (
+          <QueuePanel queue={queue} amOrganizer={amOrganizer} myPlayerId={myPlayer?.id} title="Players" />
+        )
+      ) : isMlp ? (
         <MlpBoard sessionId={sessionId} amOrganizer={amOrganizer} courts={mlpCourts} />
       ) : (
         <>
@@ -93,6 +136,30 @@ export default function SessionBoard({ sessionId, onLeave }: SessionBoardProps) 
             </div>
           )}
         </>
+      )}
+
+      {error && <p className="form-error facility-error">{error}</p>}
+      {!session.releasedAt && amOrganizer && (
+        <div className="organizer-actions session-exit">
+          {ending ? (
+            <>
+              <button className="btn-danger" disabled={busy} onClick={endSession}>
+                {upcoming ? 'Yes, cancel it' : 'Yes, end it'}
+              </button>
+              <button className="btn-ghost" onClick={() => setEnding(false)}>Keep it</button>
+            </>
+          ) : (
+            <button className="btn-ghost" onClick={() => setEnding(true)}>
+              {upcoming ? 'Cancel session' : 'End session'}
+            </button>
+          )}
+        </div>
+      )}
+      {/* Not mid-game: leaving then would strand the other three players. */}
+      {!session.releasedAt && !amOrganizer && myPlayer?.status === 'queued' && (
+        <div className="organizer-actions session-exit">
+          <button className="btn-ghost" disabled={busy} onClick={leaveSession}>Leave session</button>
+        </div>
       )}
     </div>
   );

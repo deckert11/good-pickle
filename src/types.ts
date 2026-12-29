@@ -1,3 +1,5 @@
+import { LIVE_AVAILABILITY } from './lib/features';
+
 export type PlayerStatus = 'queued' | 'playing';
 
 export type Gender = 'M' | 'F';
@@ -21,6 +23,8 @@ export interface Profile {
   rating: number;
   gender?: Gender;
   plan: AccountPlan;
+  /** Parks picked for the home page's "My courts", by location name. */
+  myCourts?: string[];
   /** True for anonymous walk-up sessions that have not linked an identity yet. */
   isGuest: boolean;
   email?: string;
@@ -81,6 +85,29 @@ export const PLAY_STYLE_LABELS: Record<PlayStyle, string> = {
   mixed_random: 'Mixed Random',
 };
 
+/**
+ * What kind of event a session is — the thing a player is looking for. Separate
+ * from PlayStyle, which is how games rotate once you're there: a tournament and
+ * a skills clinic can both run as a round robin.
+ */
+export type EventType =
+  | 'open_play'
+  | 'dupr'
+  | 'tournament'
+  | 'clinic'
+  | 'league'
+  | 'demo_day';
+
+/** In the order the home page shows them. */
+export const EVENT_TYPES: { type: EventType; label: string; icon: string; hint: string }[] = [
+  { type: 'open_play', label: 'Open Play', icon: '🏓', hint: 'Casual games. Show up and play.' },
+  { type: 'dupr', label: 'DUPR Event', icon: '📈', hint: 'Games meant to count toward DUPR ratings.' },
+  { type: 'tournament', label: 'Tournament', icon: '🏆', hint: 'Competitive play for a winner.' },
+  { type: 'clinic', label: 'Skills Clinic', icon: '🎯', hint: 'Coaching and drills to improve your game.' },
+  { type: 'league', label: 'League', icon: '📅', hint: 'Part of a recurring season.' },
+  { type: 'demo_day', label: 'Demo Day', icon: '🎒', hint: 'Try out paddles and gear.' },
+];
+
 export const HOME_COURTS = [
   'Sherillbrook',
   'Paris Town Park',
@@ -88,6 +115,9 @@ export const HOME_COURTS = [
 ] as const;
 
 export type HomeCourt = (typeof HOME_COURTS)[number];
+
+/** Which courts the home page lists: every park, or the player's picks. */
+export type CourtScope = 'all' | 'mine';
 
 /**
  * `public` — listed to everyone, joinable by anyone.
@@ -109,9 +139,13 @@ export interface Session {
   courtCount: number;
   location: string;
   playStyle: PlayStyle;
+  eventType?: EventType;
   visibility: SessionVisibility;
   groupId?: string | null;
   createdAt: number;
+  startsAt: number;
+  /** Null for open-ended sessions. */
+  endsAt?: number | null;
   releasedAt?: number;
 }
 
@@ -130,11 +164,15 @@ export interface DirectorySession {
   description: string;
   location: string;
   playStyle: PlayStyle;
+  eventType: EventType;
   visibility: SessionVisibility;
   groupId: string | null;
   groupName: string | null;
   organizerName: string;
   createdAt: number;
+  startsAt: number;
+  /** Null for open-ended sessions. */
+  endsAt: number | null;
   isMember: boolean;
   isOrganizer: boolean;
   activeCourts: number | null;
@@ -296,4 +334,85 @@ export interface SessionBoard {
   recentGames: Game[];
   totalPlayers: number;
   gamesPlayed: number;
+}
+
+// ── plans ─────────────────────────────────────────────────────────────────────
+
+/**
+ * What people see for each plan. The stored values (basic/plus/pro) are older
+ * than these names, so always show `label`, never the raw value.
+ */
+export const PLANS: { plan: AccountPlan; label: string; tagline: string; features: string[] }[] = [
+  {
+    plan: 'basic',
+    label: 'Player',
+    tagline: 'Free',
+    features: ['Find and join any public session', 'Join groups and group sessions', 'Save your courts'],
+  },
+  {
+    plan: 'plus',
+    label: 'Host',
+    tagline: 'For people who run the games',
+    features: ['Everything in Player', 'Set up open play', 'Set up DUPR events',
+      ...(LIVE_AVAILABILITY ? ['Live court availability'] : [])],
+  },
+  {
+    plan: 'pro',
+    label: 'Pro',
+    tagline: 'For organizers and court owners',
+    features: [
+      'Everything in Host',
+      'Set up tournaments, skills clinics, leagues and demo days',
+      'List your facility and court schedule',
+    ],
+  },
+];
+
+export function planLabel(plan: AccountPlan): string {
+  return PLANS.find((p) => p.plan === plan)?.label ?? 'Player';
+}
+
+/** The cheapest plan that can set this up. Mirrors can_host() in Postgres. */
+export function planToHost(type: EventType): AccountPlan {
+  return type === 'open_play' || type === 'dupr' ? 'plus' : 'pro';
+}
+
+export function canHost(plan: AccountPlan, type: EventType): boolean {
+  return plan === 'pro' || plan === planToHost(type);
+}
+
+// ── facilities (Pro businesses) ───────────────────────────────────────────────
+
+export const WEEKDAYS = [
+  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
+] as const;
+
+export const AMENITIES = [
+  'Restrooms', 'Parking', 'Lighting', 'Pro shop', 'Paddle rental', 'Lessons', 'Water', 'Food & drinks',
+] as const;
+
+export interface FacilityHours {
+  /** 0 = Sunday. */
+  day: number;
+  /** 24-hour "HH:MM". */
+  startsAt: string;
+  endsAt: string;
+  activity: string;
+}
+
+export interface FacilityDetails {
+  name: string;
+  address: string;
+  phone: string;
+  website: string;
+  description: string;
+  indoorCourts: number;
+  outdoorCourts: number;
+  amenities: string[];
+  schedule: FacilityHours[];
+}
+
+export interface Facility extends FacilityDetails {
+  facilityId: string;
+  isMine: boolean;
 }

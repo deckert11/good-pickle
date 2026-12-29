@@ -3,13 +3,18 @@ import HomeView from './components/HomeView';
 import DiscoverView from './components/DiscoverView';
 import SessionBoard from './components/SessionBoard';
 import CourtAvailabilityView from './components/CourtAvailabilityView';
+import CourtsView from './components/CourtsView';
 import AuthView from './components/AuthView';
 import AccountView from './components/AccountView';
 import GroupsView from './components/GroupsView';
 import GroupDetailView from './components/GroupDetailView';
+import PlansView from './components/PlansView';
+import FacilityEditor from './components/FacilityEditor';
 import AppHeader from './components/AppHeader';
 import { AuthProvider, useAuth } from './lib/auth';
 import { isDemoMode } from './data/api';
+import { LIVE_AVAILABILITY } from './lib/features';
+import type { CourtScope, EventType } from './types';
 
 type View =
   | { type: 'discover' }
@@ -17,9 +22,11 @@ type View =
   | { type: 'courts' }
   | { type: 'auth' }
   | { type: 'account' }
+  | { type: 'plans' }
+  | { type: 'facility' }
   | { type: 'groups' }
   | { type: 'group'; groupId: string }
-  | { type: 'classic'; tab: 'join' | 'create' };
+  | { type: 'classic'; tab: 'join' | 'create'; eventType?: EventType };
 
 /** Which nav item the current view should highlight. */
 function sectionOf(view: View): 'home' | 'courts' | 'groups' | 'account' | undefined {
@@ -27,6 +34,8 @@ function sectionOf(view: View): 'home' | 'courts' | 'groups' | 'account' | undef
     case 'courts': return 'courts';
     case 'groups':
     case 'group': return 'groups';
+    case 'plans':
+    case 'facility':
     case 'account': return 'account';
     case 'discover': return 'home';
     default: return undefined;
@@ -37,6 +46,8 @@ function Router() {
   const { status } = useAuth();
   const [stack, setStack] = useState<View[]>([{ type: 'discover' }]);
   const current = stack[stack.length - 1];
+  // Held here so it survives a trip to the profile page to pick courts.
+  const [courtScope, setCourtScope] = useState<CourtScope>('all');
 
   // Someone opening an invite link lands on the app root with ?invite=... — send
   // them to Groups so the link means something instead of silently dropping.
@@ -86,19 +97,44 @@ function Router() {
     return <AuthView onBack={goBack} />;
   }
 
+  const viewPlans = () => push({ type: 'plans' });
+  const editFacility = () => push({ type: 'facility' });
+
   const body = (() => {
     switch (current.type) {
       case 'session':
         return <SessionBoard sessionId={current.sessionId} onLeave={goBack} />;
       case 'courts':
+        if (!LIVE_AVAILABILITY) {
+          return <CourtsView onBack={goBack} onEditFacility={editFacility} />;
+        }
         return (
           <CourtAvailabilityView
+            onViewPlans={viewPlans}
+            onEditFacility={editFacility}
             onBack={goBack}
             onEnterSession={(id) => push({ type: 'session', sessionId: id })}
           />
         );
       case 'account':
-        return <AccountView onBack={goBack} onSignIn={() => push({ type: 'auth' })} />;
+        return (
+          <AccountView
+            onBack={goBack}
+            onSignIn={() => push({ type: 'auth' })}
+            onViewPlans={viewPlans}
+            onEditFacility={editFacility}
+          />
+        );
+      case 'plans':
+        return (
+          <PlansView
+            onBack={goBack}
+            onSignIn={() => push({ type: 'auth' })}
+            onEditFacility={editFacility}
+          />
+        );
+      case 'facility':
+        return <FacilityEditor onBack={goBack} onViewPlans={viewPlans} />;
       case 'groups':
         return (
           <GroupsView onBack={goBack} onOpenGroup={(id) => push({ type: 'group', groupId: id })} />
@@ -108,7 +144,9 @@ function Router() {
       case 'classic':
         return (
           <HomeView
+            onViewPlans={viewPlans}
             initialTab={current.tab}
+            initialEventType={current.eventType}
             onEnterSession={(id) => push({ type: 'session', sessionId: id })}
             onBack={goBack}
           />
@@ -119,9 +157,12 @@ function Router() {
         // only gets an identity when they actually join one.
         return (
           <DiscoverView
+            courtScope={courtScope}
+            onCourtScopeChange={setCourtScope}
+            onPickCourts={() => push({ type: 'account' })}
             onEnterSession={(id) => push({ type: 'session', sessionId: id })}
             onViewCourts={() => goTo({ type: 'courts' })}
-            onCreateSession={() => push({ type: 'classic', tab: 'create' })}
+            onCreateSession={(eventType) => push({ type: 'classic', tab: 'create', eventType })}
             onJoinByCode={() => push({ type: 'classic', tab: 'join' })}
           />
         );
@@ -135,6 +176,7 @@ function Router() {
         onViewCourts={() => goTo({ type: 'courts' })}
         onViewGroups={() => goTo({ type: 'groups' })}
         onViewAccount={() => goTo({ type: 'account' })}
+        onViewPlans={() => goTo({ type: 'plans' })}
         onSignIn={() => push({ type: 'auth' })}
         active={sectionOf(current)}
       />

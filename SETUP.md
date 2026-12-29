@@ -27,11 +27,12 @@ supabase/setup-all.sql
 
 → **Run**. You should see `Success. No rows returned`.
 
-That one file is all four migrations concatenated. It creates the tables, RLS
+That one file is every migration concatenated. It creates the tables, RLS
 policies, the plan-tamper protection, and every RPC the app calls.
 
 > If it errors with `type "play_style" already exists`, the schema is already
-> loaded — skip ahead.
+> loaded — skip ahead. To bring an existing project up to date, run only the
+> files in `supabase/migrations/` that are newer than your last setup.
 
 ## 3. Get your keys
 
@@ -140,10 +141,21 @@ npm run dev
 | `permission denied for function ...` | Step 2 didn't complete — re-run `setup-all.sql` |
 | Sign-in works, app is empty | Expected. It's a fresh database — create a session. |
 
-## Give yourself Plus
+## Let yourself switch plans
 
-Billing isn't wired up. Once you've signed in once, grant your own account from
-the **SQL Editor**:
+Once you've signed in once, run this in the **SQL Editor** with the email you
+sign in with. The Plans page then lets that account switch between Player, Host
+and Pro in one tap:
+
+```sql
+insert into public.app_admins (profile_id)
+select id from auth.users where email = 'you@example.com';
+```
+
+## Give someone a plan
+
+Billing isn't wired up. Grant an account Host (`plus`) or Pro (`pro`) from the
+**SQL Editor**:
 
 ```sql
 select public.set_account_plan(

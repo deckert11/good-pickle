@@ -6,10 +6,13 @@ import { isDemoMode } from '../data/api';
 import SherillbrookMap from './SherillbrookMap';
 import ParisTownParkMap from './ParisTownParkMap';
 import UpgradePrompt from './UpgradePrompt';
+import FacilityList from './FacilityList';
 
 interface CourtAvailabilityViewProps {
   onBack: () => void;
   onEnterSession: (sessionId: string) => void;
+  onViewPlans: () => void;
+  onEditFacility: () => void;
 }
 
 function formatElapsed(ms: number): string {
@@ -20,7 +23,9 @@ function formatElapsed(ms: number): string {
   return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
 }
 
-export default function CourtAvailabilityView({ onBack, onEnterSession }: CourtAvailabilityViewProps) {
+export default function CourtAvailabilityView({
+  onBack, onEnterSession, onViewPlans, onEditFacility,
+}: CourtAvailabilityViewProps) {
   const { availability, loading } = useCourtAvailability();
   const [mapLocation, setMapLocation] = useState<string | null>(null);
   useTick(1000); // keep the idle timers ticking
@@ -65,7 +70,7 @@ export default function CourtAvailabilityView({ onBack, onEnterSession }: CourtA
             Court Availability
             {/* Only badge the tier to people who don't have it — to a subscriber
                 it's just noise on a feature they already paid for. */}
-            {locked && <span className="plan-badge plan-badge-pro">PLUS</span>}
+            {locked && <span className="plan-badge plan-badge-pro">HOST</span>}
           </h1>
           <p className="session-desc">
             {locked
@@ -75,7 +80,7 @@ export default function CourtAvailabilityView({ onBack, onEnterSession }: CourtA
         </div>
       </div>
 
-      {locked && <UpgradePrompt plan={availability?.plan ?? 'basic'} />}
+      {locked && <UpgradePrompt onViewPlans={onViewPlans} />}
 
       <div className={`availability-grid${locked ? ' is-locked' : ''}`}>
         {locations.map((loc) => (
@@ -88,6 +93,8 @@ export default function CourtAvailabilityView({ onBack, onEnterSession }: CourtA
           />
         ))}
       </div>
+
+      <FacilityList onEdit={onEditFacility} />
 
       {isDemoMode && (
         <p className="demo-note">

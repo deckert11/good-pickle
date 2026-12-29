@@ -1926,3 +1926,962 @@ grant execute on function public.remove_group_member(uuid, uuid) to authenticate
 grant execute on function public.create_session(text, text, int, text, public.play_style, text, numeric, public.gender, public.session_visibility, uuid) to authenticated;
 grant execute on function public.join_session(text, text, numeric, public.gender) to authenticated;
 
+
+-- ─── 20261229120000_event_types.sql ──────────────────────────────
+
+-- Good Pickle — event types
+--
+-- What kind of event a session is (what a player is looking for), as opposed to
+-- play_style, which is how games rotate once they're there. Drives the buttons
+-- at the top of the home page.
+--
+-- Existing sessions become open play.
+
+create type public.event_type as enum (
+  'open_play', 'dupr', 'tournament', 'clinic', 'league', 'demo_day'
+);
+
+alter table public.sessions
+  add column event_type public.event_type not null default 'open_play';
+
+-- ── directory reports the event type ──────────────────────────────────────────
+--
+-- Free-tier safe: it says what exists, not how busy it is. Otherwise unchanged
+-- from 20260714120300_groups_rpc.sql, including what it withholds and why.
+create or replace function public.get_session_directory() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  caller_plan public.account_plan := public.current_plan();
+  live boolean := caller_plan in ('plus', 'pro');
+  result jsonb;
+begin
+  with visible as (
+    select s.*
+    from public.sessions s
+    where s.released_at is null
+      and (
+        s.visibility = 'public'
+        or public.is_group_member(s.group_id)
+        or s.organizer_id = uid
+      )
+  ),
+  enriched as (
+    select
+      v.*,
+      g.name as group_name,
+      coalesce((select p.name from public.profiles p where p.id = v.organizer_id), 'Unknown')
+        as organizer_name,
+      exists (
+        select 1 from public.session_players sp
+        where sp.session_id = v.id and sp.profile_id = uid
+      ) as is_member,
+      (select count(*) from public.games gm
+        where gm.session_id = v.id and gm.status = 'active')::int as active_courts,
+      (select count(*) from public.session_players sp
+        where sp.session_id = v.id and sp.status = 'queued')::int as queued_players
+    from visible v
+    left join public.groups g on g.id = v.group_id
+  )
+  select jsonb_build_object(
+    'plan', caller_plan,
+    'canSeeLiveStatus', live,
+    'parks', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'location', l.name,
+          'physicalCourts', l.physical_courts,
+          'sessionCount', (select count(*) from enriched e where e.location = l.name),
+          'hasActivity', exists (select 1 from enriched e where e.location = l.name)
+        ) order by l.sort_order
+      )
+      from public.locations l
+    ), '[]'::jsonb),
+    'sessions', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'sessionId', e.id,
+          'title', e.title,
+          'description', e.description,
+          'location', e.location,
+          'playStyle', e.play_style,
+          'eventType', e.event_type,
+          'visibility', e.visibility,
+          'groupId', e.group_id,
+          'groupName', e.group_name,
+          'organizerName', e.organizer_name,
+          'createdAt', public.ts_ms(e.created_at),
+          'isMember', e.is_member,
+          'isOrganizer', e.organizer_id = uid,
+          -- Live counts are the paid half. Null for free accounts, and the UI
+          -- renders that as a "See live status with Plus" hint.
+          'activeCourts', case when live then e.active_courts else null end,
+          'queuedPlayers', case when live then e.queued_players else null end
+        ) order by e.created_at desc
+      )
+      from enriched e
+    ), '[]'::jsonb)
+  ) into result;
+
+  return result;
+end;
+$$;
+
+-- ── create_session accepts one ────────────────────────────────────────────────
+
+-- Drop first: adding a defaulted argument creates an overload rather than
+-- replacing, and calls without p_event_type would then be ambiguous.
+drop function public.create_session(text, text, int, text, public.play_style, text, numeric, public.gender, public.session_visibility, uuid);
+
+create or replace function public.create_session(
+  p_title text,
+  p_description text,
+  p_court_count int,
+  p_location text,
+  p_play_style public.play_style,
+  p_organizer_name text,
+  p_organizer_rating numeric,
+  p_organizer_gender public.gender default null,
+  p_visibility public.session_visibility default 'public',
+  p_group uuid default null,
+  p_event_type public.event_type default 'open_play'
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  new_session public.sessions;
+begin
+  if uid is null then
+    raise exception 'sign in required' using errcode = 'insufficient_privilege';
+  end if;
+
+  -- You can only point a session at a group you actually belong to, otherwise a
+  -- stranger could park a session inside someone else's roster.
+  if p_group is not null and not public.is_group_member(p_group) then
+    raise exception 'You are not a member of that group.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if p_visibility = 'group' and p_group is null then
+    raise exception 'Pick a group for a group-only session.';
+  end if;
+
+  update public.profiles
+  set name = coalesce(nullif(trim(p_organizer_name), ''), name),
+      rating = coalesce(p_organizer_rating, rating),
+      gender = coalesce(p_organizer_gender, gender)
+  where id = uid;
+
+  insert into public.sessions (
+    code, title, description, organizer_id, court_count, location, play_style,
+    visibility, group_id, event_type
+  )
+  values (
+    public.generate_session_code(),
+    trim(p_title),
+    coalesce(trim(p_description), ''),
+    uid,
+    greatest(1, coalesce(p_court_count, 2)),
+    p_location,
+    coalesce(p_play_style, 'open_play'),
+    coalesce(p_visibility, 'public'),
+    p_group,
+    coalesce(p_event_type, 'open_play')
+  )
+  returning * into new_session;
+
+  insert into public.session_players (session_id, profile_id, name, rating, gender, status)
+  values (new_session.id, uid, trim(p_organizer_name), p_organizer_rating, p_organizer_gender, 'queued');
+
+  return jsonb_build_object('sessionId', new_session.id, 'code', new_session.code);
+end;
+$$;
+
+grant execute on function public.create_session(text, text, int, text, public.play_style, text, numeric, public.gender, public.session_visibility, uuid, public.event_type) to authenticated;
+
+
+-- ─── 20261229130000_my_courts.sql ────────────────────────────────
+
+-- Good Pickle — my courts
+--
+-- The parks a player picked in their profile, by locations.name. Drives the
+-- "My courts" button on the home page.
+--
+-- A preference, not a permission: it only filters what the player already sees.
+
+alter table public.profiles
+  add column my_courts text[] not null default '{}'
+    check (cardinality(my_courts) <= 50);
+
+-- profiles is updatable column by column (see the paywall note in init.sql), so
+-- a new column stays read-only to players until it is granted.
+grant update (my_courts) on public.profiles to authenticated;
+
+
+-- ─── 20261229140000_plans_and_facilities.sql ─────────────────────
+
+-- Good Pickle — Player / Host / Pro, and business facility listings
+--
+-- The account_plan enum keeps its values; only the names people see changed:
+--   basic = Player (free)  — find and join
+--   plus  = Host           — also set up open play and DUPR events
+--   pro   = Pro            — also tournaments, clinics, leagues, demo days, and
+--                            a public listing for a business that owns courts
+
+-- ── who may switch plans ──────────────────────────────────────────────────────
+--
+-- There is no billing yet, so a self-serve switch would hand Pro to everyone.
+-- Accounts in app_admins can change their OWN plan from the app; everyone else's
+-- is still granted with set_account_plan. Add an admin from the SQL editor (see
+-- SETUP.md). No policies and no grants: clients cannot read or write this table.
+create table public.app_admins (
+  profile_id uuid primary key references public.profiles(id) on delete cascade
+);
+alter table public.app_admins enable row level security;
+revoke all on public.app_admins from anon, authenticated;
+
+create or replace function public.can_change_plan() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.app_admins where profile_id = auth.uid());
+$$;
+
+create or replace function public.set_my_plan(p_plan public.account_plan) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_plan is null or not public.can_change_plan() then
+    raise exception 'Plan changes aren''t open yet.';
+  end if;
+  -- Transaction-local pass through guard_profile_plan().
+  perform set_config('app.allow_plan_change', 'on', true);
+  update public.profiles set plan = p_plan where id = auth.uid();
+  perform set_config('app.allow_plan_change', 'off', true);
+end;
+$$;
+
+-- ── who may host what ─────────────────────────────────────────────────────────
+
+create or replace function public.can_host(p_event_type public.event_type) returns boolean
+language sql stable security definer set search_path = public as $$
+  select case public.current_plan()
+    when 'pro' then true
+    when 'plus' then p_event_type in ('open_play', 'dupr')
+    else false
+  end;
+$$;
+
+-- Unchanged from 20261229120000_event_types.sql apart from the can_host check.
+-- Plan errors use the default errcode on purpose: the client swaps
+-- insufficient_privilege messages for a generic one, hiding which plan is needed.
+create or replace function public.create_session(
+  p_title text,
+  p_description text,
+  p_court_count int,
+  p_location text,
+  p_play_style public.play_style,
+  p_organizer_name text,
+  p_organizer_rating numeric,
+  p_organizer_gender public.gender default null,
+  p_visibility public.session_visibility default 'public',
+  p_group uuid default null,
+  p_event_type public.event_type default 'open_play'
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  new_session public.sessions;
+begin
+  if uid is null then
+    raise exception 'sign in required' using errcode = 'insufficient_privilege';
+  end if;
+
+  if not public.can_host(coalesce(p_event_type, 'open_play')) then
+    if coalesce(p_event_type, 'open_play') in ('open_play', 'dupr') then
+      raise exception 'Setting up sessions needs the Host plan.';
+    end if;
+    raise exception 'Setting up this type of event needs the Pro plan.';
+  end if;
+
+  -- You can only point a session at a group you actually belong to, otherwise a
+  -- stranger could park a session inside someone else's roster.
+  if p_group is not null and not public.is_group_member(p_group) then
+    raise exception 'You are not a member of that group.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if p_visibility = 'group' and p_group is null then
+    raise exception 'Pick a group for a group-only session.';
+  end if;
+
+  update public.profiles
+  set name = coalesce(nullif(trim(p_organizer_name), ''), name),
+      rating = coalesce(p_organizer_rating, rating),
+      gender = coalesce(p_organizer_gender, gender)
+  where id = uid;
+
+  insert into public.sessions (
+    code, title, description, organizer_id, court_count, location, play_style,
+    visibility, group_id, event_type
+  )
+  values (
+    public.generate_session_code(),
+    trim(p_title),
+    coalesce(trim(p_description), ''),
+    uid,
+    greatest(1, coalesce(p_court_count, 2)),
+    p_location,
+    coalesce(p_play_style, 'open_play'),
+    coalesce(p_visibility, 'public'),
+    p_group,
+    coalesce(p_event_type, 'open_play')
+  )
+  returning * into new_session;
+
+  insert into public.session_players (session_id, profile_id, name, rating, gender, status)
+  values (new_session.id, uid, trim(p_organizer_name), p_organizer_rating, p_organizer_gender, 'queued');
+
+  return jsonb_build_object('sessionId', new_session.id, 'code', new_session.code);
+end;
+$$;
+
+-- ── facilities ────────────────────────────────────────────────────────────────
+--
+-- One listing per Pro account. Reached only through the RPCs below.
+
+create table public.facilities (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null unique references public.profiles(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 100),
+  address text not null default '' check (length(address) <= 200),
+  phone text not null default '' check (length(phone) <= 40),
+  -- Rendered as a link, so only real web addresses: never javascript: or data:.
+  website text not null default ''
+    check (website = '' or (website ~* '^https?://' and length(website) <= 300)),
+  description text not null default '' check (length(description) <= 1000),
+  indoor_courts int not null default 0 check (indoor_courts between 0 and 100),
+  outdoor_courts int not null default 0 check (outdoor_courts between 0 and 100),
+  amenities text[] not null default '{}' check (cardinality(amenities) <= 20),
+  updated_at timestamptz not null default now()
+);
+
+create table public.facility_hours (
+  id uuid primary key default gen_random_uuid(),
+  facility_id uuid not null references public.facilities(id) on delete cascade,
+  day int not null check (day between 0 and 6),  -- 0 = Sunday
+  starts_at time not null,
+  ends_at time not null,
+  activity text not null default '' check (length(activity) <= 80),
+  check (ends_at > starts_at)
+);
+create index facility_hours_facility_idx on public.facility_hours (facility_id);
+
+alter table public.facilities enable row level security;
+alter table public.facility_hours enable row level security;
+revoke all on public.facilities, public.facility_hours from anon, authenticated;
+
+-- Public: a listing is advertising. It is hidden, not deleted, while its owner
+-- is off the Pro plan.
+create or replace function public.get_facilities() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'facilityId', f.id,
+    'name', f.name,
+    'address', f.address,
+    'phone', f.phone,
+    'website', f.website,
+    'description', f.description,
+    'indoorCourts', f.indoor_courts,
+    'outdoorCourts', f.outdoor_courts,
+    'amenities', f.amenities,
+    'isMine', f.owner_id is not distinct from auth.uid(),
+    'schedule', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'day', h.day,
+        'startsAt', to_char(h.starts_at, 'HH24:MI'),
+        'endsAt', to_char(h.ends_at, 'HH24:MI'),
+        'activity', h.activity
+      ) order by h.day, h.starts_at)
+      from public.facility_hours h where h.facility_id = f.id
+    ), '[]'::jsonb)
+  ) order by f.name), '[]'::jsonb)
+  from public.facilities f
+  join public.profiles p on p.id = f.owner_id
+  where p.plan = 'pro';
+$$;
+
+create or replace function public.save_facility(p_facility jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  fid uuid;
+begin
+  if auth.uid() is null or public.current_plan() <> 'pro' then
+    raise exception 'Listing a facility needs the Pro plan.';
+  end if;
+  if jsonb_array_length(coalesce(p_facility -> 'schedule', '[]')) > 100 then
+    raise exception 'That schedule is too long.';
+  end if;
+
+  insert into public.facilities as f (
+    owner_id, name, address, phone, website, description,
+    indoor_courts, outdoor_courts, amenities
+  )
+  values (
+    auth.uid(),
+    trim(p_facility ->> 'name'),
+    coalesce(trim(p_facility ->> 'address'), ''),
+    coalesce(trim(p_facility ->> 'phone'), ''),
+    coalesce(trim(p_facility ->> 'website'), ''),
+    coalesce(trim(p_facility ->> 'description'), ''),
+    coalesce((p_facility ->> 'indoorCourts')::int, 0),
+    coalesce((p_facility ->> 'outdoorCourts')::int, 0),
+    array(select jsonb_array_elements_text(coalesce(p_facility -> 'amenities', '[]')))
+  )
+  on conflict (owner_id) do update set
+    name = excluded.name, address = excluded.address, phone = excluded.phone,
+    website = excluded.website, description = excluded.description,
+    indoor_courts = excluded.indoor_courts, outdoor_courts = excluded.outdoor_courts,
+    amenities = excluded.amenities, updated_at = now()
+  returning f.id into fid;
+
+  delete from public.facility_hours where facility_id = fid;
+  insert into public.facility_hours (facility_id, day, starts_at, ends_at, activity)
+  select fid, (h ->> 'day')::int, (h ->> 'startsAt')::time, (h ->> 'endsAt')::time,
+         coalesce(trim(h ->> 'activity'), '')
+  from jsonb_array_elements(coalesce(p_facility -> 'schedule', '[]')) h;
+end;
+$$;
+
+create or replace function public.delete_my_facility() returns void
+language sql security definer set search_path = public as $$
+  delete from public.facilities where owner_id = auth.uid();
+$$;
+
+grant execute on function public.get_facilities() to anon, authenticated;
+grant execute on function public.can_change_plan() to authenticated;
+grant execute on function public.set_my_plan(public.account_plan) to authenticated;
+grant execute on function public.save_facility(jsonb) to authenticated;
+grant execute on function public.delete_my_facility() to authenticated;
+
+
+-- ─── 20261229150000_session_times.sql ────────────────────────────
+
+-- Good Pickle — session dates and times
+--
+-- Until now a session existed from the moment it was created until someone (or
+-- the idle job) released it, so nothing could be planned ahead. Sessions now have
+-- a start and, usually, an end.
+
+alter table public.sessions add column starts_at timestamptz;
+update public.sessions set starts_at = created_at;
+alter table public.sessions
+  alter column starts_at set not null,
+  alter column starts_at set default now(),
+  -- Null on sessions from before this migration: open-ended, as they always were.
+  add column ends_at timestamptz,
+  add constraint sessions_ends_after_start check (ends_at is null or ends_at > starts_at);
+create index sessions_starts_at_idx on public.sessions (starts_at);
+
+-- The one definition of "finished": released, or past its end with nobody still
+-- mid-game. Computed rather than swept, so it needs no scheduled job.
+create or replace function public.session_is_over(s public.sessions) returns boolean
+language sql stable security definer set search_path = public as $$
+  select s.released_at is not null
+    or (
+      coalesce(s.ends_at < now(), false)
+      and not exists (
+        select 1 from public.games g where g.session_id = s.id and g.status = 'active'
+      )
+    );
+$$;
+-- Only used inside the functions below.
+revoke all on function public.session_is_over(public.sessions) from public, anon, authenticated;
+
+-- ── create_session: when, how long, and weekly repeats ────────────────────────
+
+-- Dropped first for the same reason as in 20261229120000: a new defaulted
+-- argument would otherwise create an ambiguous overload.
+drop function public.create_session(text, text, int, text, public.play_style, text, numeric, public.gender, public.session_visibility, uuid, public.event_type);
+
+create or replace function public.create_session(
+  p_title text,
+  p_description text,
+  p_court_count int,
+  p_location text,
+  p_play_style public.play_style,
+  p_organizer_name text,
+  p_organizer_rating numeric,
+  p_organizer_gender public.gender default null,
+  p_visibility public.session_visibility default 'public',
+  p_group uuid default null,
+  p_event_type public.event_type default 'open_play',
+  p_starts_at timestamptz default null,      -- null = right now
+  p_duration_minutes int default null,       -- null = open-ended
+  p_repeat_weeks int default 1,              -- how many weekly sessions to create
+  p_timezone text default 'America/New_York' -- so 6 PM stays 6 PM across DST
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  new_session public.sessions;
+  first_start timestamptz := coalesce(p_starts_at, now());
+  this_start timestamptz;
+  first_result jsonb;
+begin
+  if uid is null then
+    raise exception 'sign in required' using errcode = 'insufficient_privilege';
+  end if;
+
+  if not public.can_host(coalesce(p_event_type, 'open_play')) then
+    if coalesce(p_event_type, 'open_play') in ('open_play', 'dupr') then
+      raise exception 'Setting up sessions needs the Host plan.';
+    end if;
+    raise exception 'Setting up this type of event needs the Pro plan.';
+  end if;
+
+  -- You can only point a session at a group you actually belong to, otherwise a
+  -- stranger could park a session inside someone else's roster.
+  if p_group is not null and not public.is_group_member(p_group) then
+    raise exception 'You are not a member of that group.'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if p_visibility = 'group' and p_group is null then
+    raise exception 'Pick a group for a group-only session.';
+  end if;
+
+  if first_start < now() - interval '15 minutes' then
+    raise exception 'That start time has already passed.';
+  end if;
+  if first_start > now() + interval '1 year' then
+    raise exception 'Sessions can be scheduled up to a year ahead.';
+  end if;
+  if p_duration_minutes is not null and p_duration_minutes not between 15 and 1440 then
+    raise exception 'A session can last from 15 minutes to 24 hours.';
+  end if;
+  if coalesce(p_repeat_weeks, 1) not between 1 and 12 then
+    raise exception 'Weekly sessions can repeat for up to 12 weeks.';
+  end if;
+
+  update public.profiles
+  set name = coalesce(nullif(trim(p_organizer_name), ''), name),
+      rating = coalesce(p_organizer_rating, rating),
+      gender = coalesce(p_organizer_gender, gender)
+  where id = uid;
+
+  for week in 0 .. coalesce(p_repeat_weeks, 1) - 1 loop
+    this_start := ((first_start at time zone p_timezone) + make_interval(weeks => week))
+      at time zone p_timezone;
+
+    insert into public.sessions (
+      code, title, description, organizer_id, court_count, location, play_style,
+      visibility, group_id, event_type, starts_at, ends_at
+    )
+    values (
+      public.generate_session_code(),
+      trim(p_title),
+      coalesce(trim(p_description), ''),
+      uid,
+      greatest(1, coalesce(p_court_count, 2)),
+      p_location,
+      coalesce(p_play_style, 'open_play'),
+      coalesce(p_visibility, 'public'),
+      p_group,
+      coalesce(p_event_type, 'open_play'),
+      this_start,
+      this_start + make_interval(mins => p_duration_minutes)
+    )
+    returning * into new_session;
+
+    insert into public.session_players (session_id, profile_id, name, rating, gender, status)
+    values (new_session.id, uid, trim(p_organizer_name), p_organizer_rating, p_organizer_gender, 'queued');
+
+    first_result := coalesce(
+      first_result, jsonb_build_object('sessionId', new_session.id, 'code', new_session.code)
+    );
+  end loop;
+
+  return first_result;
+end;
+$$;
+
+grant execute on function public.create_session(text, text, int, text, public.play_style, text, numeric, public.gender, public.session_visibility, uuid, public.event_type, timestamptz, int, int, text) to authenticated;
+
+-- ── existing functions, now aware of time ─────────────────────────────────────
+--
+-- Each is otherwise unchanged from its previous version.
+
+create or replace function public.get_session_directory() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  caller_plan public.account_plan := public.current_plan();
+  live boolean := caller_plan in ('plus', 'pro');
+  result jsonb;
+begin
+  with visible as (
+    select s.*
+    from public.sessions s
+    where not public.session_is_over(s)
+      and (
+        s.visibility = 'public'
+        or public.is_group_member(s.group_id)
+        or s.organizer_id = uid
+      )
+  ),
+  enriched as (
+    select
+      v.*,
+      g.name as group_name,
+      coalesce((select p.name from public.profiles p where p.id = v.organizer_id), 'Unknown')
+        as organizer_name,
+      exists (
+        select 1 from public.session_players sp
+        where sp.session_id = v.id and sp.profile_id = uid
+      ) as is_member,
+      (select count(*) from public.games gm
+        where gm.session_id = v.id and gm.status = 'active')::int as active_courts,
+      (select count(*) from public.session_players sp
+        where sp.session_id = v.id and sp.status = 'queued')::int as queued_players
+    from visible v
+    left join public.groups g on g.id = v.group_id
+  )
+  select jsonb_build_object(
+    'plan', caller_plan,
+    'canSeeLiveStatus', live,
+    'parks', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'location', l.name,
+          'physicalCourts', l.physical_courts,
+          'sessionCount', (select count(*) from enriched e where e.location = l.name),
+          'hasActivity', exists (select 1 from enriched e where e.location = l.name)
+        ) order by l.sort_order
+      )
+      from public.locations l
+    ), '[]'::jsonb),
+    'sessions', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'sessionId', e.id,
+          'title', e.title,
+          'description', e.description,
+          'location', e.location,
+          'playStyle', e.play_style,
+          'eventType', e.event_type,
+          'visibility', e.visibility,
+          'groupId', e.group_id,
+          'groupName', e.group_name,
+          'organizerName', e.organizer_name,
+          'createdAt', public.ts_ms(e.created_at),
+          'startsAt', public.ts_ms(e.starts_at),
+          'endsAt', public.ts_ms(e.ends_at),
+          'isMember', e.is_member,
+          'isOrganizer', e.organizer_id = uid,
+          -- Live counts are the paid half. Null for free accounts, and the UI
+          -- renders that as a "See live status with Plus" hint.
+          'activeCourts', case when live then e.active_courts else null end,
+          'queuedPlayers', case when live then e.queued_players else null end
+        ) order by e.starts_at, e.created_at
+      )
+      from enriched e
+    ), '[]'::jsonb)
+  ) into result;
+
+  return result;
+end;
+$$;
+
+create or replace function public.join_session_by_id(
+  p_session uuid,
+  p_name text default null,
+  p_rating numeric default null,
+  p_gender public.gender default null
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  target public.sessions;
+  me public.profiles;
+begin
+  if uid is null then
+    raise exception 'sign in required' using errcode = 'insufficient_privilege';
+  end if;
+
+  select * into target from public.sessions where id = p_session;
+  if not found then
+    raise exception 'Session not found.' using errcode = 'no_data_found';
+  end if;
+  if public.session_is_over(target) then
+    raise exception 'That session has already wrapped up.';
+  end if;
+  -- Group-only sessions require membership. A shared session code does not
+  -- substitute for it.
+  if target.visibility = 'group' and not public.is_group_member(target.group_id) then
+    raise exception 'That session is private to its group.'
+      using errcode = 'insufficient_privilege';
+  end if;
+
+  update public.profiles
+  set name = coalesce(nullif(trim(p_name), ''), name),
+      rating = coalesce(p_rating, rating),
+      gender = coalesce(p_gender, gender)
+  where id = uid
+  returning * into me;
+
+  -- Fall back to the stored profile: joining from the directory has no form.
+  insert into public.session_players (session_id, profile_id, name, rating, gender, status)
+  values (target.id, uid, me.name, me.rating, me.gender, 'queued')
+  on conflict (session_id, profile_id) where profile_id is not null
+  do update set last_active_at = now();
+
+  return jsonb_build_object('sessionId', target.id);
+end;
+$$;
+
+create or replace function public.get_session_board(p_session uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  s public.sessions;
+  result jsonb;
+begin
+  select * into s from public.sessions where id = p_session;
+  if not found then
+    return null;
+  end if;
+
+  -- Members always. Non-members only if Plus/Pro — this is what makes the
+  -- "View →" button on the availability screen work for subscribers.
+  if not (public.is_session_member(p_session) or public.is_pro()) then
+    raise exception 'not authorized to view this session'
+      using errcode = 'insufficient_privilege';
+  end if;
+
+  select jsonb_build_object(
+    'session', jsonb_build_object(
+      'id', s.id,
+      'code', s.code,
+      'title', s.title,
+      'description', s.description,
+      'organizerId', s.organizer_id,
+      'courtCount', s.court_count,
+      'location', s.location,
+      'playStyle', s.play_style,
+      'eventType', s.event_type,
+      'startsAt', public.ts_ms(s.starts_at),
+      'endsAt', public.ts_ms(s.ends_at),
+      'createdAt', public.ts_ms(s.created_at),
+      'releasedAt', public.ts_ms(s.released_at)
+    ),
+    'organizerName', coalesce(
+      (select p.name from public.profiles p where p.id = s.organizer_id), 'Unknown'
+    ),
+    'queue', coalesce((
+      select jsonb_agg(public.session_player_json(sp) order by sp.queued_at)
+      from public.session_players sp
+      where sp.session_id = p_session and sp.status = 'queued'
+    ), '[]'::jsonb),
+    'courts', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'courtIndex', c.i,
+          'game', (
+            select public.game_json(g) from public.games g
+            where g.session_id = p_session and g.status = 'active' and g.court_index = c.i
+          )
+        ) order by c.i
+      )
+      from generate_series(1, s.court_count) as c(i)
+    ), '[]'::jsonb),
+    'recentGames', coalesce((
+      select jsonb_agg(public.game_json(g) order by g.ended_at desc)
+      from (
+        select * from public.games
+        where session_id = p_session and status = 'finished'
+        order by ended_at desc nulls last
+        limit 10
+      ) g
+    ), '[]'::jsonb),
+    'totalPlayers', (
+      select count(*)::int from public.session_players where session_id = p_session
+    ),
+    'gamesPlayed', (
+      select count(*)::int from public.games
+      where session_id = p_session and status = 'finished'
+    )
+  ) into result;
+
+  return result;
+end;
+$$;
+
+create or replace function public.get_my_sessions() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', s.id,
+      'code', s.code,
+      'title', s.title,
+      'description', s.description,
+      'organizerId', s.organizer_id,
+      'courtCount', s.court_count,
+      'location', s.location,
+      'playStyle', s.play_style,
+      'eventType', s.event_type,
+      'startsAt', public.ts_ms(s.starts_at),
+      'endsAt', public.ts_ms(s.ends_at),
+      'createdAt', public.ts_ms(s.created_at),
+      'releasedAt', public.ts_ms(s.released_at)
+    ) order by s.starts_at
+  ), '[]'::jsonb)
+  from public.sessions s
+  where not public.session_is_over(s)
+    and (
+      s.organizer_id = auth.uid()
+      or exists (
+        select 1 from public.session_players sp
+        where sp.session_id = s.id and sp.profile_id = auth.uid()
+      )
+    );
+$$;
+
+create or replace function public.get_my_groups() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'groupId', g.id,
+      'name', g.name,
+      'description', g.description,
+      'role', gm.role,
+      'memberCount', (select count(*) from public.group_members x where x.group_id = g.id),
+      'sessionCount', (
+        select count(*) from public.sessions s
+        where s.group_id = g.id and not public.session_is_over(s)
+      ),
+      'joinedAt', public.ts_ms(gm.joined_at)
+    ) order by g.name
+  ), '[]'::jsonb)
+  from public.group_members gm
+  join public.groups g on g.id = gm.group_id
+  where gm.profile_id = auth.uid();
+$$;
+
+create or replace function public.get_court_availability() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  caller_plan public.account_plan := public.current_plan();
+  result jsonb;
+begin
+  if caller_plan not in ('plus', 'pro') then
+    select jsonb_build_object(
+      'plan', caller_plan,
+      'locked', true,
+      'locations', coalesce(jsonb_agg(
+        jsonb_build_object(
+          'location', l.name,
+          'physicalCourts', l.physical_courts,
+          'hasActivity', exists (
+            select 1 from public.sessions s
+            where s.location = l.name and s.starts_at <= now()
+              and not public.session_is_over(s)
+          ),
+          'sessions', '[]'::jsonb
+        ) order by l.sort_order
+      ), '[]'::jsonb)
+    ) into result
+    from public.locations l;
+    return result;
+  end if;
+
+  with stats as (
+    select
+      s.id, s.location, s.title, s.play_style, s.court_count, s.created_at,
+      public.session_is_over(s) as is_released,
+      (select count(*) from public.games g
+        where g.session_id = s.id and g.status = 'active')::int as active_courts,
+      (select count(*) from public.session_players sp
+        where sp.session_id = s.id and sp.status = 'queued')::int as queued_players,
+      (select count(*) from public.session_players sp
+        where sp.session_id = s.id and sp.status = 'playing')::int as playing_players,
+      coalesce(
+        (select max(g.ended_at) from public.games g
+          where g.session_id = s.id and g.status = 'finished'),
+        greatest(s.created_at, s.starts_at)
+      ) as last_activity_at
+    from public.sessions s
+    where s.starts_at <= now()  -- a future booking isn't using courts yet
+  ),
+  shaped as (
+    select
+      stats.*,
+      -- A released session only still "holds" the courts it is actively playing on.
+      case when is_released then active_courts else court_count end
+        as effective_court_count
+    from stats
+  ),
+  visible as (
+    -- Fully released with nothing in progress: the session is over, hide it.
+    select * from shaped where not (is_released and effective_court_count = 0)
+  )
+  select jsonb_build_object(
+    'plan', caller_plan,
+    'locked', false,
+    'locations', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'location', l.name,
+          'physicalCourts', l.physical_courts,
+          'hasActivity', exists (select 1 from visible v where v.location = l.name),
+          'sessions', coalesce((
+            select jsonb_agg(
+              jsonb_build_object(
+                'sessionId', v.id,
+                'title', v.title,
+                'playStyle', v.play_style,
+                'courtCount', v.effective_court_count,
+                'activeCourts', v.active_courts,
+                'queuedPlayers', v.queued_players,
+                'playingPlayers', v.playing_players,
+                'lastActivityAt', public.ts_ms(v.last_activity_at),
+                'isReleased', v.is_released
+              ) order by v.created_at
+            )
+            from visible v where v.location = l.name
+          ), '[]'::jsonb)
+        ) order by l.sort_order
+      )
+      from public.locations l
+    ), '[]'::jsonb)
+  ) into result;
+
+  return result;
+end;
+$$;
+
+-- The idle job used to count from created_at, which would have closed Saturday's
+-- tournament fifteen minutes after it was posted on Tuesday.
+create or replace function public.auto_release_idle_sessions(p_idle_minutes int default 15)
+returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  released int;
+begin
+  with idle as (
+    select s.id
+    from public.sessions s
+    where s.released_at is null
+      -- Never before the advertised end: clinics and demo days play no games, so
+      -- quiet courts don't mean it's over.
+      and coalesce(s.ends_at, s.starts_at) < now()
+      and not exists (
+        select 1 from public.games g
+        where g.session_id = s.id and g.status = 'active'
+      )
+      and coalesce(
+        (select max(g.ended_at) from public.games g
+          where g.session_id = s.id and g.status = 'finished'),
+        greatest(s.created_at, s.starts_at)
+      ) < now() - make_interval(mins => p_idle_minutes)
+  )
+  update public.sessions set released_at = now()
+  where id in (select id from idle);
+  get diagnostics released = row_count;
+  return released;
+end;
+$$;
+

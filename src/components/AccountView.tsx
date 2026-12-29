@@ -1,16 +1,19 @@
 import { useState } from 'react';
 import { useAuth } from '../lib/auth';
-import { isDemoMode, getDemoPlan, setDemoPlan } from '../data/api';
-import { isPaidPlan, type Gender } from '../types';
+import { usePlan } from '../hooks/useStore';
+import { HOME_COURTS, isPaidPlan, planLabel, type Gender } from '../types';
 
 const SKILL_RATINGS = ['1.0','1.5','2.0','2.5','3.0','3.5','4.0','4.5','5.0','5.5'];
 
 /** Profile + plan. The plan is display-only: it is not client-writable. */
-export default function AccountView({ onBack, onSignIn }: { onBack: () => void; onSignIn: () => void }) {
+export default function AccountView({ onBack, onSignIn, onViewPlans, onEditFacility }: {
+  onBack: () => void;
+  onSignIn: () => void;
+  onViewPlans: () => void;
+  onEditFacility: () => void;
+}) {
   const { profile, status, signOut, updateProfile, configured } = useAuth();
-  const demoPlan = getDemoPlan();
-
-  const effectivePlan = isDemoMode ? demoPlan : (profile?.plan ?? 'basic');
+  const plan = usePlan();
   const [name, setName] = useState(profile?.name ?? '');
   const [rating, setRating] = useState(String(profile?.rating ?? 3.5));
   const [gender, setGender] = useState<Gender | ''>(profile?.gender ?? '');
@@ -36,46 +39,30 @@ export default function AccountView({ onBack, onSignIn }: { onBack: () => void; 
         </div>
       </div>
 
-      <section className="panel">
-        <div className="account-plan-row">
-          <div>
-            <h2 className="account-plan-title">
-              Plan
-              <span className={`plan-badge ${isPaidPlan(effectivePlan) ? 'plan-badge-pro' : 'plan-badge-basic'}`}>
-                {effectivePlan.toUpperCase()}
-              </span>
-            </h2>
-            <p className="account-plan-sub">
-              {isPaidPlan(effectivePlan)
-                ? 'Court Availability is unlocked.'
-                : 'Everything except Court Availability. Free forever.'}
-            </p>
-          </div>
-        </div>
+      <button className="panel plan-row-btn" onClick={onViewPlans}>
+        <span>
+          <span className="account-plan-title">
+            Plan
+            <span className={`plan-badge ${isPaidPlan(plan) ? 'plan-badge-pro' : 'plan-badge-basic'}`}>
+              {planLabel(plan).toUpperCase()}
+            </span>
+          </span>
+          <span className="account-plan-sub">See what each plan includes</span>
+        </span>
+        <span aria-hidden="true">›</span>
+      </button>
 
-        {isDemoMode && (
-          <div className="demo-plan-toggle">
-            <p className="demo-note">
-              Demo mode — switch tiers to preview both states. Against a real backend the
-              plan is server-owned and cannot be set from the client.
-            </p>
-            <div className="organizer-actions">
-              <button
-                className={`btn-ghost btn-small${effectivePlan === 'basic' ? ' active' : ''}`}
-                onClick={() => setDemoPlan('basic')}
-              >
-                Basic
-              </button>
-              <button
-                className={`btn-ghost btn-small${effectivePlan === 'pro' ? ' active' : ''}`}
-                onClick={() => setDemoPlan('pro')}
-              >
-                Pro
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
+      {plan === 'pro' && (
+        <button className="panel plan-row-btn" onClick={onEditFacility}>
+          <span>
+            <span className="account-plan-title">Your facility</span>
+            <span className="account-plan-sub">List your courts, schedule and contact details</span>
+          </span>
+          <span aria-hidden="true">›</span>
+        </button>
+      )}
+
+      {status === 'signed-out' && configured ? null : <MyCourtsPanel />}
 
       {!configured ? null : status === 'signed-out' ? (
         <section className="panel">
@@ -155,5 +142,49 @@ export default function AccountView({ onBack, onSignIn }: { onBack: () => void; 
         </section>
       )}
     </div>
+  );
+}
+
+/** Each tap saves on its own, so there's no Save button to forget. */
+function MyCourtsPanel() {
+  const { myCourts, setMyCourts } = useAuth();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  async function toggle(court: string) {
+    setError('');
+    setSaving(true);
+    const result = await setMyCourts(
+      myCourts.includes(court) ? myCourts.filter((c) => c !== court) : [...myCourts, court],
+    );
+    setSaving(false);
+    if (!result.ok) setError(result.error ?? 'Could not save your courts.');
+  }
+
+  return (
+    <section className="panel">
+      <h2>My courts</h2>
+      <p className="my-courts-hint">
+        Pick where you play. "My courts" on the home page shows only these.
+      </p>
+      <div className="park-strip my-courts-strip">
+        {HOME_COURTS.map((court) => {
+          const on = myCourts.includes(court);
+          return (
+            <button
+              key={court}
+              className={`park-chip${on ? ' active' : ''}`}
+              aria-pressed={on}
+              disabled={saving}
+              onClick={() => toggle(court)}
+            >
+              <span aria-hidden="true">{on ? '✓' : '+'}</span>
+              {court}
+            </button>
+          );
+        })}
+      </div>
+      {error && <p className="form-error">{error}</p>}
+    </section>
   );
 }
