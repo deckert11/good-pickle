@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import type { Session as AuthSession } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { subscribeShared } from './realtime';
 import type { Profile, AccountPlan, Gender } from '../types';
 
 /**
@@ -172,20 +173,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // only ever carries this user's row.
   useEffect(() => {
     if (!supabase || !session) return;
-    const sb = supabase;
-    const channel = sb
-      .channel(`profile:${session.user.id}`)
-      .on(
+    const id = session.user.id;
+    return subscribeShared(
+      `profile:${id}`,
+      (channel, notify) => channel.on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${session.user.id}` },
-        (payload) => setProfile((prev) =>
-          prev ? toProfile(payload.new as ProfileRow, prev.email, prev.avatarUrl) : prev,
-        ),
-      )
-      .subscribe();
-    return () => {
-      sb.removeChannel(channel);
-    };
+        { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${id}` },
+        notify,
+      ),
+      (payload) => setProfile((prev) => (prev
+        ? toProfile((payload as { new: ProfileRow }).new, prev.email, prev.avatarUrl)
+        : prev)),
+    );
   }, [session]);
 
   const signInWithEmail = useCallback(async (email: string) => {

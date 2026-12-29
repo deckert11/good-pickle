@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
+import { subscribeShared } from '../lib/realtime';
 import * as demo from '../mock/store';
 import type {
   Profile, Session, SessionBoard, SessionPlayer, MlpState, MlpScoringMode,
@@ -240,43 +241,33 @@ const supabaseApi: DataApi = {
   },
 
   subscribeToSession(sessionId, onChange) {
-    const sb = supabase!;
     // One channel per session covering every table that feeds the board. RLS
     // applies to realtime too, so a non-member simply receives nothing.
-    const channel = sb
-      .channel(`session:${sessionId}`)
+    return subscribeShared(`session:${sessionId}`, (channel, notify) => channel
       .on('postgres_changes',
         { event: '*', schema: 'public', table: 'session_players', filter: `session_id=eq.${sessionId}` },
-        onChange)
+        notify)
       .on('postgres_changes',
         { event: '*', schema: 'public', table: 'games', filter: `session_id=eq.${sessionId}` },
-        onChange)
+        notify)
       .on('postgres_changes',
         { event: '*', schema: 'public', table: 'sessions', filter: `id=eq.${sessionId}` },
-        onChange)
+        notify)
       .on('postgres_changes',
         { event: '*', schema: 'public', table: 'mlp_courts', filter: `session_id=eq.${sessionId}` },
-        onChange)
+        notify)
       // game_players carries no session_id to filter on, so this one is unfiltered
       // and relies on RLS. It fires a refetch slightly more often than needed.
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'game_players' }, onChange)
-      .subscribe();
-    return () => {
-      sb.removeChannel(channel);
-    };
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'game_players' }, notify),
+    onChange);
   },
 
   subscribeToAvailability(onChange) {
-    const sb = supabase!;
-    const channel = sb
-      .channel('availability')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sessions' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'games' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_players' }, onChange)
-      .subscribe();
-    return () => {
-      sb.removeChannel(channel);
-    };
+    return subscribeShared('availability', (channel, notify) => channel
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sessions' }, notify)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'games' }, notify)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_players' }, notify),
+    onChange);
   },
 
   async getSessionDirectory() {
@@ -401,15 +392,10 @@ const supabaseApi: DataApi = {
   },
 
   subscribeToGroups(onChange) {
-    const sb = supabase!;
-    const channel = sb
-      .channel('groups')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, onChange)
-      .subscribe();
-    return () => {
-      sb.removeChannel(channel);
-    };
+    return subscribeShared('groups', (channel, notify) => channel
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_members' }, notify)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, notify),
+    onChange);
   },
 
   async createSession(p) {
