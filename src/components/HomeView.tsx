@@ -41,6 +41,7 @@ export default function HomeView({
   const [createDate, setCreateDate] = useState('');
   const [createTime, setCreateTime] = useState('18:00');
   const [createMinutes, setCreateMinutes] = useState('120');
+  const [createMax, setCreateMax] = useState('');
   const [createWeeks, setCreateWeeks] = useState('1');
   const [createPlayStyle, setCreatePlayStyle] = useState<PlayStyle>('open_play');
   const [createName, setCreateName] = useState('');
@@ -77,6 +78,11 @@ export default function HomeView({
     if (createVisibility === 'group' && !createGroup) {
       return setError('Pick a group for a group-only session.');
     }
+    const maxPlayers = createMax.trim() ? Number(createMax) : undefined;
+    if (maxPlayers !== undefined
+        && !(Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 200)) {
+      return setError('A player limit can be from 2 to 200.');
+    }
     // No zone suffix, so this reads as the organizer's local time.
     const startsAt = createWhen === 'later'
       ? new Date(`${createDate}T${createTime}`).getTime()
@@ -96,6 +102,7 @@ export default function HomeView({
         eventType: createEventType,
         startsAt,
         durationMinutes: parseInt(createMinutes),
+        maxPlayers,
         repeatWeeks: createWhen === 'later' ? parseInt(createWeeks) : 1,
         organizerName: createName.trim(),
         organizerRating: parseFloat(createRating) || 3.5,
@@ -319,6 +326,17 @@ export default function HomeView({
                 </div>
               )}
             </>
+          )}
+
+          <label>
+            Player limit <span className="label-hint">(optional, includes you)</span>
+            <input type="number" min="2" max="200" value={createMax}
+                   onChange={(e) => setCreateMax(e.target.value)} placeholder="No limit" />
+          </label>
+          {createMax.trim() && (
+            <div className="play-style-hint">
+              Once it's full, players join a waitlist and move up when someone leaves.
+            </div>
           )}
 
           <label>

@@ -1,6 +1,10 @@
 import { LIVE_AVAILABILITY } from './lib/features';
 
-export type PlayerStatus = 'queued' | 'playing';
+/**
+ * waitlisted → signed_up → queued ⇄ playing. `queued` means checked in and ready
+ * for a court; only queued players are ever picked for a game.
+ */
+export type PlayerStatus = 'waitlisted' | 'signed_up' | 'queued' | 'playing';
 
 export type Gender = 'M' | 'F';
 
@@ -146,6 +150,8 @@ export interface Session {
   startsAt: number;
   /** Null for open-ended sessions. */
   endsAt?: number | null;
+  /** Null for no limit. */
+  maxPlayers?: number | null;
   releasedAt?: number;
 }
 
@@ -174,6 +180,11 @@ export interface DirectorySession {
   /** Null for open-ended sessions. */
   endsAt: number | null;
   isMember: boolean;
+  isWaitlisted: boolean;
+  maxPlayers: number | null;
+  isFull: boolean;
+  /** Null once a session starts: from then on a head count is live status. */
+  goingCount: number | null;
   isOrganizer: boolean;
   activeCourts: number | null;
   queuedPlayers: number | null;
@@ -330,6 +341,9 @@ export interface SessionBoard {
   session: Session;
   organizerName: string;
   queue: SessionPlayer[];
+  /** Have a spot but haven't checked in. */
+  signedUp: SessionPlayer[];
+  waitlist: SessionPlayer[];
   courts: CourtView[];
   recentGames: Game[];
   totalPlayers: number;

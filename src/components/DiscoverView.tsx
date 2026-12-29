@@ -247,7 +247,8 @@ function DirectoryRow({
   onJoin: () => void;
 }) {
   const { title, location, playStyle, eventType, visibility, groupName, organizerName,
-          isMember, isOrganizer, activeCourts, queuedPlayers } = session;
+          isMember, isOrganizer, isWaitlisted, isFull, goingCount, maxPlayers,
+          activeCourts, queuedPlayers } = session;
 
   // Open play is the default; labelling it would just repeat the play style.
   const event = eventType === 'open_play' ? null : EVENT_TYPES.find((t) => t.type === eventType);
@@ -267,10 +268,15 @@ function DirectoryRow({
             </span>
           )}
           {isOrganizer && <span className="you-badge">yours</span>}
-          {!isOrganizer && isMember && <span className="you-badge">joined</span>}
+          {!isOrganizer && isMember && (
+            <span className="you-badge">{isWaitlisted ? 'waitlisted' : 'joined'}</span>
+          )}
         </div>
         <div className="discover-row-meta">
           {when && <span className="discover-when">{when}</span>}
+          {goingCount !== null ? (
+            <span>👥 {maxPlayers ? `${goingCount} of ${maxPlayers}` : goingCount} going</span>
+          ) : isFull && <span>👥 Full</span>}
           {event && <span>{event.icon} {event.label}</span>}
           <span>📍 {location}</span>
           <span>🎮 {PLAY_STYLE_LABELS[playStyle]}</span>
@@ -298,7 +304,7 @@ function DirectoryRow({
       </div>}
 
       <button className="btn-primary btn-small" onClick={onJoin} disabled={busy}>
-        {busy ? '…' : isMember ? 'Open →' : 'Join →'}
+        {busy ? '…' : isMember ? 'Open →' : isFull ? 'Join waitlist →' : 'Join →'}
       </button>
     </li>
   );

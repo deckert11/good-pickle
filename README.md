@@ -204,6 +204,19 @@ Weekly repeats create separate sessions, one per week, each joined and cancelled
 on its own. Repeats are worked out in the organizer's time zone, so 6 PM stays
 6 PM when the clocks change.
 
+## Sign-ups and check-in
+
+`session_players.status` runs **waitlisted → signed_up → queued ⇄ playing**. Only
+`queued` players get courts, so someone who signed up but hasn't arrived is never
+picked. Check-in opens an hour before the start and sets the queue order.
+
+With `max_players` set, `next_player_status()` locks the session so two people
+can't take the last spot. When someone with a spot leaves, a trigger moves the
+first waitlisted player up. Organizers can go over the limit on purpose.
+
+`goingCount` in the free directory is null once a session starts, because from
+then on a head count is live status.
+
 ## Event types
 
 `event_type` is what a player is looking for (open play, DUPR event, tournament,

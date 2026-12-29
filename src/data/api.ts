@@ -104,12 +104,18 @@ export interface DataApi {
     startsAt?: number; durationMinutes?: number;
     /** How many weekly sessions to create, counting the first. */
     repeatWeeks?: number;
+    /** Omit for no limit. */
+    maxPlayers?: number;
   }): Promise<Result<{ sessionId: string }>>;
   joinSession(params: {
     code: string; name: string; rating: number; gender?: Gender;
   }): Promise<Result<{ sessionId: string }>>;
   addPlayerToSession(sessionId: string, name: string, rating: number, gender?: Gender): Promise<Result>;
   removePlayer(playerId: string): Promise<Result>;
+  /** Mark a signed-up player as here. The player themselves, or the organizer. */
+  checkIn(playerId: string): Promise<Result>;
+  /** Give a waitlisted player a spot, even over the limit. Organizer only. */
+  admitPlayer(playerId: string): Promise<Result>;
   /** End a running session, or cancel one that hasn't started. Organizer only. */
   endSession(sessionId: string): Promise<Result>;
   startNextGame(sessionId: string): Promise<Result>;
@@ -180,9 +186,11 @@ const supabaseApi: DataApi = {
     const { data, error } = await supabase!.rpc('get_session_board', { p_session: sessionId });
     if (error || !data) return null;
     const board = data as SessionBoard;
-    // Same fallback as the directory, for a database without session_times.
+    // Same fallbacks as the directory, for a database without those migrations.
     return {
       ...board,
+      signedUp: board.signedUp ?? [],
+      waitlist: board.waitlist ?? [],
       session: { ...board.session, startsAt: board.session.startsAt ?? board.session.createdAt },
     };
   },
@@ -281,13 +289,18 @@ const supabaseApi: DataApi = {
     const directory = data as SessionDirectory;
     return {
       ...directory,
-      // Missing until the event_type and session_times migrations have run.
+      // Missing until the event_type, session_times and signups migrations
+      // have run.
       // Everything before them was open play that started when it was created.
       sessions: directory.sessions.map((s) => ({
         ...s,
         eventType: s.eventType ?? 'open_play',
         startsAt: s.startsAt ?? s.createdAt,
         endsAt: s.endsAt ?? null,
+        isWaitlisted: s.isWaitlisted ?? false,
+        maxPlayers: s.maxPlayers ?? null,
+        isFull: s.isFull ?? false,
+        goingCount: s.goingCount ?? null,
       })),
     };
   },
@@ -416,6 +429,8 @@ const supabaseApi: DataApi = {
       p_starts_at: p.startsAt ? new Date(p.startsAt).toISOString() : null,
       p_duration_minutes: p.durationMinutes ?? null,
       p_repeat_weeks: p.repeatWeeks ?? 1,
+      // Omitted when unset, so this works before the signups migration has run.
+      ...(p.maxPlayers ? { p_max_players: p.maxPlayers } : {}),
       p_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
     });
     if (error) return fail(readableError(error, 'Could not create session.'));
@@ -444,6 +459,15 @@ const supabaseApi: DataApi = {
   async removePlayer(playerId) {
     const { error } = await supabase!.rpc('remove_player', { p_player: playerId });
     return error ? fail(readableError(error, 'Could not remove player.')) : ok();
+  },
+
+  async checkIn(playerId) {
+    const { error } = await supabase!.rpc('check_in', { p_player: playerId });
+    return error ? fail(readableError(error, 'Could not check in.')) : ok();
+  },
+  async admitPlayer(playerId) {
+    const { error } = await supabase!.rpc('admit_player', { p_player: playerId });
+    return error ? fail(readableError(error, 'Could not give them a spot.')) : ok();
   },
 
   async endSession(sessionId) {
@@ -644,6 +668,10 @@ const demoApi: DataApi = {
           createdAt: s.createdAt,
           startsAt: s.startsAt,
           endsAt: s.endsAt ?? null,
+          isWaitlisted: demo.getCurrentPlayerInSession(s.id)?.status === 'waitlisted',
+          maxPlayers: s.maxPlayers ?? null,
+          isFull: !!s.maxPlayers && (board?.totalPlayers ?? 0) >= s.maxPlayers,
+          goingCount: s.startsAt > Date.now() ? (board?.totalPlayers ?? 0) : null,
           isMember: demo.getCurrentPlayerInSession(s.id) !== null,
           isOrganizer: demo.isOrganizer(s.id),
           // Mirror the server: withhold, don't zero.
@@ -731,6 +759,14 @@ const demoApi: DataApi = {
   },
   async removePlayer(playerId) {
     demo.removePlayer(playerId);
+    return ok();
+  },
+  async checkIn(playerId) {
+    const r = demo.checkIn(playerId);
+    return r.success ? ok() : fail(r.error ?? 'Could not check in.');
+  },
+  async admitPlayer(playerId) {
+    demo.admitPlayer(playerId);
     return ok();
   },
   async endSession(sessionId) {

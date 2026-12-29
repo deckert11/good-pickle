@@ -2564,3 +2564,6 @@ textarea {
 .day-heading { font-size: 0.95rem; font-weight: 700; }
 .discover-when { font-weight: 700; }
 .session-exit { margin-top: 20px; }
+.status-note { margin: 6px 0 12px; }
+.status-note:last-child { margin-bottom: 0; }
+.status-note:empty { display: none; }

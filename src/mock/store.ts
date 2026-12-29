@@ -2,7 +2,7 @@
 // refresh, with no server and no enforceable permissions. It is kept so the app
 // runs before a Supabase project exists. The real implementation is the RPC path
 // in src/data/api.ts — see supabase/migrations/.
-import type { Session, SessionPlayer, Game, Profile, SessionBoard, CourtView, Team, PlayStyle, EventType, Gender, MlpState, MlpGame, MlpScoringMode, LocationSessionStatus, GroupRole, GroupSummary, GroupDetail, InvitePreview, SessionVisibility } from '../types';
+import type { Session, SessionPlayer, PlayerStatus, Game, Profile, SessionBoard, CourtView, Team, PlayStyle, EventType, Gender, MlpState, MlpGame, MlpScoringMode, LocationSessionStatus, GroupRole, GroupSummary, GroupDetail, InvitePreview, SessionVisibility } from '../types';
 
 export { AUTO_RELEASE_MS } from '../types';
 export type { LocationSessionStatus } from '../types';
@@ -164,9 +164,11 @@ export function getSessionBoard(sessionId: string): SessionBoard | null {
     session,
     organizerName: organizer?.name ?? 'Unknown',
     queue,
+    signedUp: allPlayers.filter((p) => p.status === 'signed_up'),
+    waitlist: allPlayers.filter((p) => p.status === 'waitlisted'),
     courts,
     recentGames: finishedGames.slice(0, 10),
-    totalPlayers: allPlayers.length,
+    totalPlayers: allPlayers.filter((p) => p.status !== 'waitlisted').length,
     gamesPlayed: finishedGames.length,
   };
 }
@@ -229,6 +231,7 @@ export function createSession(params: {
   startsAt?: number;
   durationMinutes?: number;
   repeatWeeks?: number;
+  maxPlayers?: number;
 }): { sessionId: string } {
   const organizerId = state.currentUserId ?? uuid();
   state.profiles[organizerId] = demoProfile(
@@ -261,6 +264,7 @@ export function createSession(params: {
       createdAt: Date.now(),
       startsAt,
       endsAt: params.durationMinutes ? startsAt + params.durationMinutes * 60_000 : null,
+      maxPlayers: params.maxPlayers ?? null,
     };
 
     // Organizer auto-joins queue
@@ -272,7 +276,7 @@ export function createSession(params: {
       name: params.organizerName,
       rating: params.organizerRating,
       gender: params.organizerGender,
-      status: 'queued',
+      status: nextPlayerStatus(sessionId),
       queuedAt: Date.now(),
     };
     return sessionId;
@@ -325,7 +329,7 @@ export function joinSession(params: {
     name: params.name,
     rating: params.rating,
     gender: params.gender,
-    status: 'queued',
+    status: nextPlayerStatus(session.id),
     queuedAt: Date.now(),
   };
 
@@ -360,8 +364,52 @@ export function addPlayerToSession(
   return { success: true };
 }
 
+// Sign-ups. These mirror next_player_status, promote_from_waitlist, check_in and
+// admit_player in Postgres, which are the real rules.
+
+function isFull(session: Session): boolean {
+  return !!session.maxPlayers && Object.values(state.players).filter(
+    (p) => p.sessionId === session.id && p.status !== 'waitlisted',
+  ).length >= session.maxPlayers;
+}
+
+function nextPlayerStatus(sessionId: string): PlayerStatus {
+  const session = state.sessions[sessionId];
+  if (isFull(session)) return 'waitlisted';
+  return session.startsAt > Date.now() ? 'signed_up' : 'queued';
+}
+
 export function removePlayer(playerId: string): void {
+  const removed = state.players[playerId];
   delete state.players[playerId];
+  const session = removed && state.sessions[removed.sessionId];
+  if (session?.maxPlayers && removed.status !== 'waitlisted' && !isFull(session)) {
+    const next = Object.values(state.players).find(
+      (p) => p.sessionId === session.id && p.status === 'waitlisted',
+    );
+    if (next) state.players[next.id] = { ...next, status: 'signed_up' };
+  }
+  notify();
+}
+
+export function checkIn(playerId: string): { success: boolean; error?: string } {
+  const player = state.players[playerId];
+  if (!player) return { success: false, error: 'That player is no longer in this session.' };
+  if (state.sessions[player.sessionId].startsAt > Date.now() + 60 * 60 * 1000) {
+    return { success: false, error: 'Check-in opens an hour before the start.' };
+  }
+  if (player.status === 'signed_up') {
+    state.players[playerId] = { ...player, status: 'queued', queuedAt: Date.now() };
+  }
+  notify();
+  return { success: true };
+}
+
+export function admitPlayer(playerId: string): void {
+  const player = state.players[playerId];
+  if (player?.status === 'waitlisted') {
+    state.players[playerId] = { ...player, status: 'signed_up' };
+  }
   notify();
 }
 
@@ -815,7 +863,7 @@ export function joinSessionById(
       name: me.name,
       rating: me.rating,
       gender: me.gender,
-      status: 'queued',
+      status: nextPlayerStatus(sessionId),
       queuedAt: Date.now(),
     };
   }

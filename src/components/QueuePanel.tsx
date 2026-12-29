@@ -5,23 +5,21 @@ interface QueuePanelProps {
   queue: SessionPlayer[];
   amOrganizer: boolean;
   myPlayerId?: string;
-  /** "Players" before a session starts, when nobody is queueing yet. */
-  title?: string;
 }
 
-export default function QueuePanel({ queue, amOrganizer, myPlayerId, title = 'Queue' }: QueuePanelProps) {
+export default function QueuePanel({ queue, amOrganizer, myPlayerId }: QueuePanelProps) {
   if (queue.length === 0) {
     return (
       <div className="panel queue-panel">
-        <h2>{title} <span className="count-badge">0</span></h2>
-        <p className="empty-state">{title === 'Queue' ? 'No players in queue.' : 'Nobody has joined yet.'}</p>
+        <h2>Queue <span className="count-badge">0</span></h2>
+        <p className="empty-state">No players in queue.</p>
       </div>
     );
   }
 
   return (
     <div className="panel queue-panel">
-      <h2>{title} <span className="count-badge">{queue.length}</span></h2>
+      <h2>Queue <span className="count-badge">{queue.length}</span></h2>
       <ol className="queue-list">
         {queue.map((player, i) => (
           <li key={player.id} className={`queue-item${player.id === myPlayerId ? ' is-me' : ''}`}>
