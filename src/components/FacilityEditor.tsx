@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { useFacilities, usePlan } from '../hooks/useStore';
+import { useFacilities, usePlan, useSessionDirectory } from '../hooks/useStore';
 import { api } from '../data/api';
-import { AMENITIES, WEEKDAYS } from '../types';
+import { dayLabel, timeRange } from '../lib/time';
+import { AMENITIES, EVENT_TYPES, WEEKDAYS } from '../types';
 import type { Facility, FacilityDetails, FacilityHours } from '../types';
 
 const EMPTY: FacilityDetails = {
@@ -9,21 +10,24 @@ const EMPTY: FacilityDetails = {
   indoorCourts: 0, outdoorCourts: 0, amenities: [], schedule: [],
 };
 
-/** A Pro business's own listing: facility information plus a weekly schedule. */
-export default function FacilityEditor({ onBack, onViewPlans }: {
+/** A Pro business's admin page: its events, its details, and its weekly schedule. */
+export default function FacilityEditor({ onBack, onViewPlans, onAddEvent, onEnterSession }: {
   onBack: () => void;
   onViewPlans: () => void;
+  onAddEvent: () => void;
+  onEnterSession: (sessionId: string) => void;
 }) {
   const plan = usePlan();
-  const { facilities, loading } = useFacilities();
+  const { facilities, loading, refetch } = useFacilities();
+  const mine = facilities.find((f) => f.isMine);
 
   return (
     <div className="page-shell">
       <div className="session-header">
         <button className="btn-back" onClick={onBack}>← Back</button>
         <div className="session-title-block">
-          <h1 className="session-title">Your facility</h1>
-          <p className="session-desc">Players see this on the Courts page.</p>
+          <h1 className="session-title">{mine?.name ?? 'Your facility'}</h1>
+          <p className="session-desc">{mine ? 'Your events, details and court schedule.' : 'Players see this on the Courts page.'}</p>
         </div>
       </div>
       {plan !== 'pro' ? (
@@ -36,13 +40,65 @@ export default function FacilityEditor({ onBack, onViewPlans }: {
       ) : (
         // Mounted only once loaded, so the form starts from the saved listing and
         // a background refresh can't overwrite half-typed edits.
-        <FacilityForm existing={facilities.find((f) => f.isMine)} onDone={onBack} />
+        <>
+          {mine && <MyEvents onAddEvent={onAddEvent} onEnterSession={onEnterSession} />}
+          <FacilityForm existing={mine} onSaved={refetch} onRemoved={onBack} />
+        </>
       )}
     </div>
   );
 }
 
-function FacilityForm({ existing, onDone }: { existing?: Facility; onDone: () => void }) {
+/** Everything this account is running, wherever it is. */
+function MyEvents({ onAddEvent, onEnterSession }: {
+  onAddEvent: () => void;
+  onEnterSession: (sessionId: string) => void;
+}) {
+  const { directory, loading } = useSessionDirectory();
+  const events = (directory?.sessions ?? [])
+    .filter((s) => s.isOrganizer)
+    .sort((a, b) => a.startsAt - b.startsAt);
+
+  return (
+    <section className="panel">
+      <h2>Your events <span className="count-badge">{events.length}</span></h2>
+      {loading ? (
+        <p className="empty-state">Loading…</p>
+      ) : events.length === 0 ? (
+        <p className="my-courts-hint">Nothing coming up yet.</p>
+      ) : (
+        <ul className="discover-list my-events">
+          {events.map((s) => (
+            <li key={s.sessionId} className="discover-row">
+              <div className="discover-row-main">
+                <span className="discover-title">{s.title}</span>
+                <div className="discover-row-meta">
+                  <span className="discover-when">
+                    {s.startsAt <= Date.now()
+                      ? 'On now' : `${dayLabel(s.startsAt)}, ${timeRange(s.startsAt, s.endsAt)}`}
+                  </span>
+                  <span>{EVENT_TYPES.find((t) => t.type === s.eventType)?.label}</span>
+                  <span>📍 {s.location}</span>
+                  {s.goingCount !== null && (
+                    <span>👥 {s.maxPlayers ? `${s.goingCount} of ${s.maxPlayers}` : s.goingCount} going</span>
+                  )}
+                </div>
+              </div>
+              <button className="btn-ghost btn-small" onClick={() => onEnterSession(s.sessionId)}>Open →</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button className="btn-primary" onClick={onAddEvent}>+ Add event</button>
+    </section>
+  );
+}
+
+function FacilityForm({ existing, onSaved, onRemoved }: {
+  existing?: Facility;
+  onSaved: () => void;
+  onRemoved: () => void;
+}) {
   const [form, setForm] = useState<FacilityDetails>(() => {
     if (!existing) return EMPTY;
     const { facilityId: _id, isMine: _mine, ...details } = existing;
@@ -50,9 +106,12 @@ function FacilityForm({ existing, onDone }: { existing?: Facility; onDone: () =>
   });
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
+  // Any edit after saving means there's something unsaved again.
   function set<K extends keyof FacilityDetails>(key: K, value: FacilityDetails[K]) {
+    setSaved(false);
     setForm((f) => ({ ...f, [key]: value }));
   }
   function setRow(index: number, patch: Partial<FacilityHours>) {
@@ -66,7 +125,7 @@ function FacilityForm({ existing, onDone }: { existing?: Facility; onDone: () =>
       : { day: 1, startsAt: '09:00', endsAt: '17:00', activity: 'Open play' }]);
   }
 
-  async function run(action: () => ReturnType<typeof api.saveFacility>) {
+  async function run(action: () => ReturnType<typeof api.saveFacility>, onDone: () => void) {
     setError('');
     setBusy(true);
     const result = await action();
@@ -82,7 +141,10 @@ function FacilityForm({ existing, onDone }: { existing?: Facility; onDone: () =>
     }
     const site = form.website.trim();
     const website = site && !/^https?:\/\//i.test(site) ? `https://${site}` : site;
-    void run(() => api.saveFacility({ ...form, website }));
+    void run(() => api.saveFacility({ ...form, website }), () => {
+      setSaved(true);
+      onSaved();
+    });
   }
 
   return (
@@ -166,14 +228,14 @@ function FacilityForm({ existing, onDone }: { existing?: Facility; onDone: () =>
       {error && <p className="form-error facility-error">{error}</p>}
       <div className="organizer-actions">
         <button className="btn-primary" disabled={busy} onClick={save}>
-          {busy ? 'Saving…' : existing ? 'Save changes' : 'Publish listing'}
+          {busy ? 'Saving…' : saved ? '✓ Saved' : existing ? 'Save changes' : 'Publish listing'}
         </button>
         {existing && !removing && (
           <button className="btn-ghost" onClick={() => setRemoving(true)}>Remove listing</button>
         )}
         {existing && removing && (
           <>
-            <button className="btn-danger" disabled={busy} onClick={() => run(() => api.deleteFacility())}>
+            <button className="btn-danger" disabled={busy} onClick={() => run(() => api.deleteFacility(), onRemoved)}>
               Yes, remove it
             </button>
             <button className="btn-ghost" onClick={() => setRemoving(false)}>Keep it</button>

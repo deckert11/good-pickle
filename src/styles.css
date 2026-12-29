@@ -2567,3 +2567,23 @@ textarea {
 .status-note { margin: 6px 0 12px; }
 .status-note:last-child { margin-bottom: 0; }
 .status-note:empty { display: none; }
+
+.my-facility {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-color: var(--border-accent);
+}
+.my-facility .my-facility-name {
+  margin: 0;
+  color: var(--text);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.my-facility .my-courts-hint { margin: 0; }
+.my-events { margin-bottom: 14px; }

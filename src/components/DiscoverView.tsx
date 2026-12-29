@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSessionDirectory, useTick } from '../hooks/useStore';
+import { useFacilities, useSessionDirectory, useTick } from '../hooks/useStore';
 import { useAuth } from '../lib/auth';
 import { dayLabel, timeRange, untilLabel } from '../lib/time';
 import { EVENT_TYPES, PLAY_STYLE_LABELS } from '../types';
@@ -20,6 +20,8 @@ interface DiscoverViewProps {
   onCourtScopeChange: (scope: CourtScope) => void;
   /** Open the profile page, where "My courts" is chosen. */
   onPickCourts: () => void;
+  onManageFacility: () => void;
+  onAddFacilityEvent: () => void;
   onEnterSession: (sessionId: string) => void;
   onViewCourts: () => void;
   onCreateSession: (eventType?: EventType) => void;
@@ -27,11 +29,12 @@ interface DiscoverViewProps {
 }
 
 export default function DiscoverView({
-  courtScope, onCourtScopeChange, onPickCourts,
+  courtScope, onCourtScopeChange, onPickCourts, onManageFacility, onAddFacilityEvent,
   onEnterSession, onViewCourts, onCreateSession, onJoinByCode,
 }: DiscoverViewProps) {
   const { directory, loading } = useSessionDirectory();
   const { myCourts } = useAuth();
+  const myFacility = useFacilities().facilities.find((f) => f.isMine);
   useTick(30_000); // moves sessions into "On now" as they start
   const [park, setPark] = useState<string | null>(null);
   const [eventType, setEventType] = useState<EventType | null>(null);
@@ -84,6 +87,21 @@ export default function DiscoverView({
 
   return (
     <div className="page-shell">
+      {myFacility && (
+        <section className="panel my-facility" aria-label="Your facility">
+          <div>
+            <h2 className="my-facility-name">{myFacility.name}</h2>
+            <p className="my-courts-hint">
+              {loading ? 'Your facility' : `You have ${eventCount(sessions.filter((s) => s.isOrganizer).length)} coming up`}
+            </p>
+          </div>
+          <div className="organizer-actions">
+            <button className="btn-primary btn-small" onClick={onAddFacilityEvent}>+ Add event</button>
+            <button className="btn-ghost btn-small" onClick={onManageFacility}>Manage facility</button>
+          </div>
+        </section>
+      )}
+
       <section className="event-type-section" aria-labelledby="event-type-heading">
         <h2 id="event-type-heading">Find your kind of play</h2>
         <div className="event-type-grid">
@@ -220,6 +238,10 @@ function byDay(sessions: DirectorySession[]): [string, DirectorySession[]][] {
     groups.set(day, [...(groups.get(day) ?? []), s]);
   }
   return [...groups];
+}
+
+function eventCount(n: number): string {
+  return n === 0 ? 'no events' : `${n} ${n === 1 ? 'event' : 'events'}`;
 }
 
 function sessionCount(n: number): string {

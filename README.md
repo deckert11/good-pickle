@@ -234,6 +234,13 @@ Players pick their parks on the account page (`profiles.my_courts`), and the hom
 page's **My courts** button filters to them. "Near me" means those picks; the app
 doesn't use the device's location.
 
+## Events at a facility
+
+`sessions.location` is a display name. With `facility_id` set it's the owner's
+facility, kept in step when they rename it; otherwise `create_session` checks that
+it's one of the parks in `locations`. Owners get a card on the home page linking
+to their admin page (`FacilityEditor`), which lists every session they're running.
+
 ## Groups and visibility
 
 A session is either **public** (listed to everyone) or **group-only** (listed to

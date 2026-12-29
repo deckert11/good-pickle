@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { seedDemo, seedDemoLadder, seedDemoRoundRobin, seedDemoKingOfCourt, seedDemoMixedRandom, seedDemoTeamPlay } from '../mock/store';
 import { canHost, EVENT_TYPES, HOME_COURTS, PLAY_STYLE_LABELS, planLabel, planToHost } from '../types';
 import type { EventType, PlayStyle, Gender, SessionVisibility } from '../types';
-import { useCurrentSessions, useMyGroups, usePlan } from '../hooks/useStore';
+import { useCurrentSessions, useFacilities, useMyGroups, usePlan } from '../hooks/useStore';
 import { api, isDemoMode } from '../data/api';
 import { dayLabel, timeRange } from '../lib/time';
 
@@ -12,14 +12,17 @@ interface HomeViewProps {
   onViewPlans: () => void;
   initialTab?: 'join' | 'create';
   initialEventType?: EventType;
+  /** Start with the organizer's own facility picked as the location. */
+  atFacility?: boolean;
 }
 
 export default function HomeView({
-  onEnterSession, onBack, onViewPlans, initialTab = 'join', initialEventType = 'open_play',
+  onEnterSession, onBack, onViewPlans, initialTab = 'join', initialEventType = 'open_play', atFacility = false,
 }: HomeViewProps) {
   const currentSessions = useCurrentSessions();
   const { groups } = useMyGroups();
   const plan = usePlan();
+  const myFacility = useFacilities().facilities.find((f) => f.isMine);
   const [tab, setTab] = useState<'join' | 'create'>(initialTab);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -32,11 +35,13 @@ export default function HomeView({
   const [createTitle, setCreateTitle] = useState('');
   const [createDesc, setCreateDesc] = useState('');
   const [createCourts, setCreateCourts] = useState('2');
-  const [createLocation, setCreateLocation] = useState<string>(HOME_COURTS[0]);
+  const [createLocation, setCreateLocation] = useState<string>(
+    atFacility ? MY_FACILITY : HOME_COURTS[0],
+  );
   const [createEventType, setCreateEventType] = useState<EventType>(initialEventType);
   // Open play often starts on the spot; everything else is planned ahead.
   const [createWhen, setCreateWhen] = useState<'now' | 'later'>(
-    initialEventType === 'open_play' ? 'now' : 'later',
+    initialEventType === 'open_play' && !atFacility ? 'now' : 'later',
   );
   const [createDate, setCreateDate] = useState('');
   const [createTime, setCreateTime] = useState('18:00');
@@ -78,6 +83,10 @@ export default function HomeView({
     if (createVisibility === 'group' && !createGroup) {
       return setError('Pick a group for a group-only session.');
     }
+    const facilityId = createLocation === MY_FACILITY ? myFacility?.facilityId : undefined;
+    if (createLocation === MY_FACILITY && !facilityId) {
+      return setError('Your facility listing could not be found. Pick another location.');
+    }
     const maxPlayers = createMax.trim() ? Number(createMax) : undefined;
     if (maxPlayers !== undefined
         && !(Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 200)) {
@@ -98,6 +107,7 @@ export default function HomeView({
         description: createDesc.trim(),
         courtCount: parseInt(createCourts) || 2,
         location: createLocation,
+        facilityId,
         playStyle: createPlayStyle,
         eventType: createEventType,
         startsAt,
@@ -241,6 +251,7 @@ export default function HomeView({
             <label>
               Court location
               <select value={createLocation} onChange={(e) => setCreateLocation(e.target.value)} className="rating-select">
+                {myFacility && <option value={MY_FACILITY}>{myFacility.name} (yours)</option>}
                 {HOME_COURTS.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
@@ -448,6 +459,9 @@ export default function HomeView({
     </div>
   );
 }
+
+/** Location value standing for the organizer's own facility. */
+const MY_FACILITY = 'my-facility';
 
 const DURATIONS = [
   { minutes: 60, label: '1 hour' },

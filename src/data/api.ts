@@ -106,6 +106,8 @@ export interface DataApi {
     repeatWeeks?: number;
     /** Omit for no limit. */
     maxPlayers?: number;
+    /** Hold it at the caller's own facility instead of `location`. */
+    facilityId?: string;
   }): Promise<Result<{ sessionId: string }>>;
   joinSession(params: {
     code: string; name: string; rating: number; gender?: Gender;
@@ -431,6 +433,7 @@ const supabaseApi: DataApi = {
       p_repeat_weeks: p.repeatWeeks ?? 1,
       // Omitted when unset, so this works before the signups migration has run.
       ...(p.maxPlayers ? { p_max_players: p.maxPlayers } : {}),
+      ...(p.facilityId ? { p_facility: p.facilityId } : {}),
       p_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
     });
     if (error) return fail(readableError(error, 'Could not create session.'));
@@ -747,7 +750,9 @@ const demoApi: DataApi = {
     if (!canHost(demoPlan, type)) {
       return fail(`Setting this up needs the ${planLabel(planToHost(type))} plan.`);
     }
-    return ok(demo.createSession(p));
+    return ok(demo.createSession(
+      p.facilityId && demoFacility ? { ...p, location: demoFacility.name } : p,
+    ));
   },
   async joinSession(p) {
     const r = demo.joinSession(p);

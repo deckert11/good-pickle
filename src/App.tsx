@@ -26,7 +26,7 @@ type View =
   | { type: 'facility' }
   | { type: 'groups' }
   | { type: 'group'; groupId: string }
-  | { type: 'classic'; tab: 'join' | 'create'; eventType?: EventType };
+  | { type: 'classic'; tab: 'join' | 'create'; eventType?: EventType; atFacility?: boolean };
 
 /** Which nav item the current view should highlight. */
 function sectionOf(view: View): 'home' | 'courts' | 'groups' | 'account' | undefined {
@@ -99,6 +99,7 @@ function Router() {
 
   const viewPlans = () => push({ type: 'plans' });
   const editFacility = () => push({ type: 'facility' });
+  const addFacilityEvent = () => push({ type: 'classic', tab: 'create', atFacility: true });
 
   const body = (() => {
     switch (current.type) {
@@ -134,7 +135,14 @@ function Router() {
           />
         );
       case 'facility':
-        return <FacilityEditor onBack={goBack} onViewPlans={viewPlans} />;
+        return (
+          <FacilityEditor
+            onBack={goBack}
+            onViewPlans={viewPlans}
+            onAddEvent={addFacilityEvent}
+            onEnterSession={(id) => push({ type: 'session', sessionId: id })}
+          />
+        );
       case 'groups':
         return (
           <GroupsView onBack={goBack} onOpenGroup={(id) => push({ type: 'group', groupId: id })} />
@@ -147,6 +155,7 @@ function Router() {
             onViewPlans={viewPlans}
             initialTab={current.tab}
             initialEventType={current.eventType}
+            atFacility={current.atFacility}
             onEnterSession={(id) => push({ type: 'session', sessionId: id })}
             onBack={goBack}
           />
@@ -160,6 +169,8 @@ function Router() {
             courtScope={courtScope}
             onCourtScopeChange={setCourtScope}
             onPickCourts={() => push({ type: 'account' })}
+            onManageFacility={editFacility}
+            onAddFacilityEvent={addFacilityEvent}
             onEnterSession={(id) => push({ type: 'session', sessionId: id })}
             onViewCourts={() => goTo({ type: 'courts' })}
             onCreateSession={(eventType) => push({ type: 'classic', tab: 'create', eventType })}

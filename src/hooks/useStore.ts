@@ -124,13 +124,13 @@ export function usePlan(): AccountPlan {
   return isDemoMode ? getDemoPlan() : plan;
 }
 
-export function useFacilities(): { facilities: Facility[]; loading: boolean } {
-  const { data, loading } = useLiveQuery<Facility[]>(
+export function useFacilities(): { facilities: Facility[]; loading: boolean; refetch: () => void } {
+  const { data, loading, refetch } = useLiveQuery<Facility[]>(
     () => api.getFacilities(),
     (cb) => api.subscribeToAvailability(cb),
     [],
   );
-  return { facilities: data ?? [], loading };
+  return { facilities: data ?? [], loading, refetch };
 }
 
 export function useMyGroups(): { groups: GroupSummary[]; loading: boolean } {
